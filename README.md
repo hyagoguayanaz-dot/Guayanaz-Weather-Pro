@@ -1,12 +1,12 @@
 # Guayanaz Weather PRO
 
-Aplicativo Desktop de Meteorologia para Aviação - Versão PRO
+Aplicativo Desktop de Meteorologia para Aviação - **Versão 1.0**
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11+-blue)](https://www.python.org/)
-[![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-2A2A3C)](https://github.com/tomschwan/sevencash)
+[![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter-2A2A3C)](https://github.com/TomSchimansky/CustomTkinter)
 
-Um aplicativo moderno e elegante para monitoramento de condições meteorológicas (METAR) para pilotos e entusiastas da aviação, desenvolvido com Python e CustomTkinter.
+Um aplicativo moderno e elegante para monitoramento de condições meteorológicas (METAR) e NOTAMs para pilotos e entusiastas da aviação, desenvolvido com Python e CustomTkinter.
 
 ## 📋 Características
 
@@ -15,10 +15,20 @@ Um aplicativo moderno e elegante para monitoramento de condições meteorológic
 - **Categoria de voo dinâmica** (VFR/MVFR/IFR/LIFR) com cores distintivas
 - **Bússola de vento** visual interativa
 - **Dashboard interativo** com 6 cartões de métricas
+- **Seção de NOTAMs** com busca automática e botão de atualização
 - **Histórico de buscas** com chips clicáveis
 - **Cópia de METAR bruto** com um clique
 - **Threading não-bloqueante** para requisições API sem travar a UI
 - **Tratamento completo de erros** (timeout, conexão, API inválida)
+
+## 🐛 Changelog
+
+### v1.0 (2026-08-24)
+- **Correção crítica de bug (#1):** após consultar um METAR, o próximo não carregava.
+  - Causa raiz: a rotina de atualização da UI destruía widgets filhos do card de vento de forma agressiva, invalidando o `wind_info_label` e lançando `TclError` na segunda busca, o que travava a exibição.
+  - Solução: container dedicado `wind_compass_container` para a bússola; limpeza agora afeta apenas a bússola; `_update_ui` e `on_complete` protegidos com `try/except` para que falhas pontuais não bloqueiem buscas futuras.
+- **NOTAMs:** integração com múltiplas fontes (CheckWX, FAA, AviationWeather) e fallback gracioso quando indisponíveis.
+- **Executável Windows** (`dist/Guayanaz Weather PRO.exe`) incluído.
 
 ## 🎯 Screenshots
 

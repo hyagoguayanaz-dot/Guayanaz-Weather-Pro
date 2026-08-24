@@ -5,6 +5,8 @@ Desenvolvido com CustomTkinter - Dark Mode Moderno e Minimalista
 Integração com API CheckWX para dados METAR decodificados
 """
 
+__version__ = "1.0"
+
 import customtkinter as ctk
 from tkinter import ttk
 import requests
@@ -1006,6 +1008,9 @@ class WeatherDashboard(ctk.CTkFrame):
             text_color=COLORS["text_secondary"]
         )
         self.wind_info_label.pack(anchor="w")
+        # Container dedicado à bússola (evita destruir labels ao atualizar)
+        self.wind_compass_container = ctk.CTkFrame(self.wind_content, fg_color="transparent")
+        self.wind_compass_container.pack(anchor="w", pady=(10, 0), fill="x", expand=True)
         
         # Card 2: Visibilidade
         self.visibility_card = ctk.CTkFrame(self.metrics_grid, **card_style)
@@ -1262,6 +1267,9 @@ class WeatherDashboard(ctk.CTkFrame):
     
     def _show_loading(self):
         """Mostra estado de carregamento"""
+        # Clean up any leftover widgets from previous searches
+        self._cleanup_status_widgets()
+        
         self.loading_label.pack(pady=40)
         self.status_content.pack_forget()
         
@@ -1278,6 +1286,13 @@ class WeatherDashboard(ctk.CTkFrame):
         self.search_btn.configure(state="normal")
         self.refresh_btn.configure(state="normal")
     
+    def _cleanup_status_widgets(self):
+        """Remove widgets leftovers from previous searches to prevent UI conflicts"""
+        # Remove retry labels from status_card (but not from status_content or loading_label)
+        for widget in self.status_card.winfo_children():
+            if widget != self.status_content and widget != self.loading_label:
+                widget.pack_forget()
+    
     def _on_search(self, event=None):
         """Manipulador de busca"""
         icao = self.icao_entry.get().strip().upper()
@@ -1288,32 +1303,46 @@ class WeatherDashboard(ctk.CTkFrame):
         """Busca METAR para um código ICAO"""
         self._show_loading()
         self.loading_label.configure(text=f"Buscando dados para {icao}...")
-        self.history.add(icao)
-        self._update_history_chips()
+        
+        # Atualiza histórico (em bloco protegido para não travar a busca)
+        try:
+            self.history.add(icao)
+            self._update_history_chips()
+        except Exception:
+            pass
         
         # Thread para requisição API
         def fetch_data():
             data, error = self.api_client.get_metar(icao)
             
             def on_complete():
-                if error:
-                    self.loading_label.configure(text=error)
-                    retry_label = ctk.CTkLabel(
-                        self.status_card,
-                        text="Verifique o código ICAO e tente novamente.",
-                        font=("Segoe UI", 12),
-                        text_color=COLORS["text_secondary"]
-                    )
-                    retry_label.pack(pady=10)
-                    self._hide_loading()
-                    # Remove o label de retry depois de 5 segundos
-                    self.after(5000, lambda: retry_label.pack_forget() if retry_label.winfo_exists() else None)
-                else:
-                    self.current_data = data
-                    self._update_ui(data)
-                    self._hide_loading()
-                    # Automatically fetch NOTAMs after METAR is loaded
-                    self._fetch_notams(icao)
+                try:
+                    if error:
+                        self.loading_label.configure(text=error)
+                        retry_label = ctk.CTkLabel(
+                            self.status_card,
+                            text="Verifique o código ICAO e tente novamente.",
+                            font=("Segoe UI", 12),
+                            text_color=COLORS["text_secondary"]
+                        )
+                        retry_label.pack(pady=10)
+                        self._hide_loading()
+                        # Remove o label de retry depois de 5 segundos
+                        self.after(5000, lambda: retry_label.pack_forget() if retry_label.winfo_exists() else None)
+                    else:
+                        self.current_data = data
+                        # Reexibe o conteúdo ANTES de atualizar (evita estado de loading travado)
+                        self._hide_loading()
+                        self._update_ui(data)
+                        # Automatically fetch NOTAMs after METAR is loaded
+                        self._fetch_notams(icao)
+                except Exception as e:
+                    # Em caso de falha inesperada, garante que a UI volta ao estado normal
+                    print(f"[WARN] Erro em on_complete: {e}")
+                    try:
+                        self._hide_loading()
+                    except Exception:
+                        pass
             
             self.after(0, on_complete)
         
@@ -1426,104 +1455,111 @@ class WeatherDashboard(ctk.CTkFrame):
     
     def _update_ui(self, data):
         """Atualiza a interface com os dados METAR"""
-        # Informações do aeroporto
-        airport_info = METARDecoder.extract_airport_info(data)
-        if airport_info:
-            self.airport_name_label.configure(
-                text=f"{airport_info['icao']} - {airport_info['name']}"
-            )
+        try:
+            # Informações do aeroporto
+            airport_info = METARDecoder.extract_airport_info(data)
+            if airport_info:
+                self.airport_name_label.configure(
+                    text=f"{airport_info['icao']} - {airport_info['name']}"
+                )
+                
+                # Formatação do horário
+                obs_time = airport_info.get('utc_time', '')
+                if obs_time:
+                    self.observation_time_label.configure(text=f"Obs: {obs_time}")
             
-            # Formatação do horário
-            obs_time = airport_info.get('utc_time', '')
-            if obs_time:
-                self.observation_time_label.configure(text=f"Obs: {obs_time}")
-        
-        # Categoria de voo
-        category = METARDecoder.extract_flight_category(data)
-        if category:
-            # Remove badge anterior
-            if self.category_badge:
-                self.category_badge.destroy()
+            # Categoria de voo
+            category = METARDecoder.extract_flight_category(data)
+            if category:
+                # Remove badge anterior
+                if self.category_badge:
+                    self.category_badge.destroy()
+                    self.category_badge = None
+                
+                self.category_badge = FlightCategoryBadge(self.category_badge_container, category)
+                self.category_badge.pack(fill="both", expand=True)
+                self.category_desc_label.configure(
+                    text=FlightCategoryBadge.CATEGORY_DESCRIPTIONS.get(category, "")
+                )
             
-            self.category_badge = FlightCategoryBadge(self.category_badge_container, category)
-            self.category_badge.pack(fill="both", expand=True)
-            self.category_desc_label.configure(
-                text=FlightCategoryBadge.CATEGORY_DESCRIPTIONS.get(category, "")
-            )
-        
-        # Vento
-        wind_data = METARDecoder.extract_wind(data)
-        if wind_data:
-            wind_text = f"{wind_data['speed']} nós ({wind_data['direction_text']})"
-            self.wind_info_label.configure(text=wind_text)
-            
-            # Atualiza bússola do vento - remove a antiga
-            for widget in self.wind_content.winfo_children():
-                if not isinstance(widget, ctk.CTkLabel) or "🌬️" not in widget.cget("text"):
+            # Vento
+            wind_data = METARDecoder.extract_wind(data)
+            if wind_data:
+                wind_text = f"{wind_data['speed']} nós ({wind_data['direction_text']})"
+                self.wind_info_label.configure(text=wind_text)
+                
+                # Atualiza bússola do vento - limpa apenas o container dedicado
+                for widget in list(self.wind_compass_container.winfo_children()):
+                    widget.destroy()
+                
+                compass = WindCompass(
+                    self.wind_compass_container, 
+                    direction=wind_data['direction'],
+                    speed=wind_data['speed'],
+                    gust=wind_data['gust']
+                )
+                compass.pack(anchor="w", pady=(10, 0))
+            else:
+                self.wind_info_label.configure(text="N/D")
+                for widget in list(self.wind_compass_container.winfo_children()):
                     widget.destroy()
             
-            compass = WindCompass(
-                self.wind_content, 
-                direction=wind_data['direction'],
-                speed=wind_data['speed'],
-                gust=wind_data['gust']
-            )
-            compass.pack(anchor="w", pady=(10, 0))
-        else:
-            self.wind_info_label.configure(text="N/D")
-        
-        # Visibilidade
-        vis_data = METARDecoder.extract_visibility(data)
-        if vis_data:
-            vis_text = f"{vis_data['distance']} {vis_data['unit']}"
-            self.visibility_info_label.configure(text=vis_text)
-            self.visibility_label.configure(text=f"Vis: {vis_data['text']}")
-        else:
-            self.visibility_info_label.configure(text="N/D")
-        
-        # Nuvens
-        clouds_data = METARDecoder.extract_clouds(data)
-        if clouds_data:
-            clouds_text = "\n".join([f"{c['type']} {c['altitude_text']}" for c in clouds_data[:3]])
-            self.clouds_info_label.configure(text=clouds_text)
-            self.sky_label.configure(
-                text=f"☁️ {clouds_data[0]['type']} {clouds_data[0]['altitude']}ft"
-            )
-        else:
-            self.clouds_info_label.configure(text="N/D")
-        
-        # Temperatura
-        temp_data = METARDecoder.extract_temperature(data)
-        if temp_data:
-            self.temp_info_label.configure(
-                text=f"{temp_data['temperature']}°C"
-            )
-            self.temp_label.configure(
-                text=f"🌡️ {temp_data['temperature']}°C"
-            )
-        else:
-            self.temp_info_label.configure(text="N/D")
-        
-        # Altimetro
-        alt_data = METARDecoder.extract_altimeter(data)
-        if alt_data:
-            alt_text = f"{alt_data['pressure_hpa']} hPa\n({alt_data['pressure_inhg']} inHg)"
-            self.altimeter_info_label.configure(text=alt_text)
-        else:
-            self.altimeter_info_label.configure(text="N/D")
-        
-        # Condições meteorológicas
-        weather_data = METARDecoder.extract_weather_conditions(data)
-        if weather_data:
-            weather_text = "\n".join([w['description'] for w in weather_data[:4]])
-            self.weather_info_label.configure(text=weather_text)
-        else:
-            self.weather_info_label.configure(text="Sem condições adversas")
-        
-        # METAR bruto
-        raw_text = METARDecoder.get_raw_metar(data)
-        if raw_text:
-            self.raw_metar_label.configure(text=raw_text)
+            # Visibilidade
+            vis_data = METARDecoder.extract_visibility(data)
+            if vis_data:
+                vis_text = f"{vis_data['distance']} {vis_data['unit']}"
+                self.visibility_info_label.configure(text=vis_text)
+                self.visibility_label.configure(text=f"Vis: {vis_data['text']}")
+            else:
+                self.visibility_info_label.configure(text="N/D")
+            
+            # Nuvens
+            clouds_data = METARDecoder.extract_clouds(data)
+            if clouds_data:
+                clouds_text = "\n".join([f"{c['type']} {c['altitude_text']}" for c in clouds_data[:3]])
+                self.clouds_info_label.configure(text=clouds_text)
+                self.sky_label.configure(
+                    text=f"☁️ {clouds_data[0]['type']} {clouds_data[0]['altitude']}ft"
+                )
+            else:
+                self.clouds_info_label.configure(text="N/D")
+            
+            # Temperatura
+            temp_data = METARDecoder.extract_temperature(data)
+            if temp_data:
+                self.temp_info_label.configure(
+                    text=f"{temp_data['temperature']}°C"
+                )
+                self.temp_label.configure(
+                    text=f"🌡️ {temp_data['temperature']}°C"
+                )
+            else:
+                self.temp_info_label.configure(text="N/D")
+            
+            # Altimetro
+            alt_data = METARDecoder.extract_altimeter(data)
+            if alt_data:
+                alt_text = f"{alt_data['pressure_hpa']} hPa\n({alt_data['pressure_inhg']} inHg)"
+                self.altimeter_info_label.configure(text=alt_text)
+            else:
+                self.altimeter_info_label.configure(text="N/D")
+            
+            # Condições meteorológicas
+            weather_data = METARDecoder.extract_weather_conditions(data)
+            if weather_data:
+                weather_text = "\n".join([w['description'] for w in weather_data[:4]])
+                self.weather_info_label.configure(text=weather_text)
+            else:
+                self.weather_info_label.configure(text="Sem condições adversas")
+            
+            # METAR bruto
+            raw_text = METARDecoder.get_raw_metar(data)
+            if raw_text:
+                self.raw_metar_label.configure(text=raw_text)
+        except Exception as e:
+            # Falha na atualização de um widget não deve travar a UI nem
+            # impedir buscas futuras. Apenas registra o erro.
+            print(f"[WARN] Erro ao atualizar UI: {e}")
 
 
 class App(ctk.CTk):
