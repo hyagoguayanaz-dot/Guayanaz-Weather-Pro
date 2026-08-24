@@ -106,7 +106,16 @@ class METARClient:
 
 
 class NOTAMClient:
-    """Cliente para obter NOTAMs de aeroportos"""
+    """Cliente para obter NOTAMs de aeroportos.
+    
+    Esta classe tenta múltiplas fontes de NOTAM:
+    1. CheckWX API (endpoint experimental - pode não estar disponível em todos os planos)
+    2. FAA NOTAM API (via soa.smext.faa.gov)
+    3. AviationWeather.gov (via scraping)
+    
+    NOTA: NOTAMs gratuitos são limitados. A CheckWX API não documenta oficialmente
+    NOTAMs em seu OpenAPI spec. Usuários com assinatura premium podem ter acesso.
+    """
     
     def __init__(self, api_key):
         self.api_key = api_key
@@ -127,49 +136,20 @@ class NOTAMClient:
         if not icao_code or len(icao_code) != 4:
             return None, "Código ICAO inválido. Use 4 caracteres (ex: SBGR)"
         
-        # Primeira tentativa: usar o endpoint da CheckWX que descobrimos
-        # O endpoint /metar/SBGR/notams existe mas requer um parâmetro específico
-        # vamos tentar diferentes formatos
-        urls_to_try = [
-            f"{self.base_url}/metar/{icao_code}/notams?response_type=raw",
-            f"{self.base_url}/metar/{icao_code}/notams?response_type=decoded",
-            f"{self.base_url}/metar/{icao_code}/notams?response_type=short",
-        ]
+        # Primeira tentativa: usar o endpoint experimental da CheckWX
+        notams, error = self._fetch_from_checkwx(icao_code)
+        if notams and len(notams) > 0:
+            return notams, None
         
-        for url in urls_to_try:
-            try:
-                response = requests.get(
-                    url, 
-                    headers=self.headers, 
-                    timeout=self.timeout
-                )
-                
-                if response.status_code == 200:
-                    data = response.json()
-                    # Processar NOTAMs retornados
-                    if "data" in data and len(data["data"]) > 0:
-                        notams = self._parse_notams(data["data"])
-                        return notams, None
-                    else:
-                        return [], None
-            except Exception as e:
-                continue
+        # Segunda tentativa: usar o serviço da FAA
+        notams, error = self._fetch_from_faa(icao_code)
+        if notams and len(notams) > 0:
+            return notams, None
         
-        # Segunda tentativa: usar serviços alternativos via scraping
-        try:
-            notams, error = self._fetch_notam_from_faa(icao_code)
-            if notams:
-                return notams, None
-        except Exception:
-            pass
-        
-        # Terceira tentativa: serviço de NOTAM via web scraping
-        try:
-            notams, error = self._fetch_notam_from_aviationweather(icao_code)
-            if notams:
-                return notams, None
-        except Exception:
-            pass
+        # Terceira tentativa: AviationWeather.gov
+        notams, error = self._fetch_from_aviation_weather(icao_code)
+        if notams and len(notams) > 0:
+            return notams, None
         
         # Se todas as tentativas falharem, retornar mensagem amigável
         return [], "NOTAMs temporariamente indisponíveis para este aeroporto. Tente novamente mais tarde."
@@ -232,7 +212,34 @@ class NOTAMClient:
         
         return decoded
     
-    def _fetch_notam_from_faa(self, icao_code):
+    def _fetch_from_checkwx(self, icao_code):
+        """Tenta obter NOTAMs do endpoint experimental da CheckWX"""
+        urls_to_try = [
+            f"{self.base_url}/v2/metar/{icao_code}/notam?response_type=raw",
+            f"{self.base_url}/metar/{icao_code}/notam?response_type=raw",
+            f"{self.base_url}/metar/{icao_code}/notam",
+            f"{self.base_url}/v2/metar/{icao_code}/notam",
+        ]
+        
+        for url in urls_to_try:
+            try:
+                response = requests.get(url, headers=self.headers, timeout=self.timeout)
+                
+                if response.status_code == 200:
+                    try:
+                        data = response.json()
+                        if "data" in data and len(data["data"]) > 0:
+                            return self._parse_notams(data["data"]), None
+                        elif "notams" in data and len(data["notams"]) > 0:
+                            return self._parse_notams(data["notams"]), None
+                    except (json.JSONDecodeError, KeyError):
+                        pass
+            except Exception:
+                continue
+        
+        return [], "CheckWX NOTAM endpoint não disponível"
+    
+    def _fetch_from_faa(self, icao_code):
         """Tenta obter NOTAMs do serviço da FAA via API (se acessível)"""
         # Esta é uma implementação de fallback para quando a FAA API estiver disponível
         urls_to_try = [
@@ -255,7 +262,7 @@ class NOTAMClient:
         
         return None, "FAA NOTAM service unavailable"
     
-    def _fetch_notam_from_aviationweather(self, icao_code):
+    def _fetch_from_aviation_weather(self, icao_code):
         """Tenta obter NOTAMs do AviationWeather.gov (via scraping)"""
         try:
             # Tentativa 1: usar o endpoint XML do AviationWeather
