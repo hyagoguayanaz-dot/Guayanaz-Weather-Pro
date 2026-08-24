@@ -226,12 +226,8 @@ class NOTAMClient:
         # Tentativa principal: AVWX REST API
         notams, error, plan_blocked = self._fetch_from_avwx(icao_code)
         if plan_blocked:
-            # Plano free nao tem acesso a NOTAMs - informa claramente
-            return [], (
-                "NOTAMs exigem plano ENTERPRISE da AVWX. "
-                "A chave atual (plano free) nao permite acesso a este recurso. "
-                "Faça upgrade em https://account.avwx.rest para habilitar NOTAMs."
-            )
+            # Plano free nao tem acesso a NOTAMs - exibe apenas W.I.P
+            return [], "W.I.P"
         if notams and len(notams) > 0:
             return notams, None
 
