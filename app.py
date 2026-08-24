@@ -565,6 +565,102 @@ class WindCompass(ctk.CTkFrame):
         )
 
 
+class TAFDecoder:
+    """Decodificador de TAF baseado na resposta estruturada da AVWX REST API.
+
+    A AVWX ja retorna o TAF decodificado em taf['forecast']: uma lista de
+    periodos, cada um com vento, visibilidade, nuvens, regras de voo e temperaturas.
+    """
+
+    @staticmethod
+    def extract_wind(period):
+        """Extrai vento de um periodo de forecast."""
+        try:
+            wd = period.get("wind_direction") or {}
+            ws = period.get("wind_speed") or {}
+            wg = period.get("wind_gust") or {}
+            direction = wd.get("value")
+            speed = ws.get("value")
+            gust = wg.get("value")
+            if direction is None or speed is None:
+                return None
+            direction_text = "Variavel" if not direction else f"{direction}°"
+            return {
+                "direction": direction or 0,
+                "direction_text": direction_text,
+                "speed": speed,
+                "gust": gust
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+
+    @staticmethod
+    def extract_visibility(period):
+        """Extrai visibilidade de um periodo de forecast."""
+        try:
+            vis = period.get("visibility") or {}
+            value = vis.get("value")
+            if value is None:
+                return None
+            if value == 9999:
+                return {"distance": "10+ km", "unit": "km", "text": "10+ km"}
+            return {"distance": value, "unit": "m", "text": str(value)}
+        except (KeyError, AttributeError, TypeError):
+            return None
+
+    @staticmethod
+    def extract_clouds(period):
+        """Extrai nuvens de um periodo de forecast."""
+        try:
+            clouds = period.get("clouds") or []
+            result = []
+            for c in clouds:
+                result.append({
+                    "type": c.get("type", ""),
+                    "altitude": c.get("altitude", 0) * 100,
+                    "altitude_text": f"{c.get('altitude', 0) * 100}ft"
+                })
+            return result
+        except (KeyError, AttributeError, TypeError):
+            return None
+
+    @staticmethod
+    def extract_temperatures(taf):
+        """Extrai temperaturas minimas/maximas do TAF (fora dos periodos)."""
+        try:
+            mins = taf.get("min_temp") or {}
+            maxs = taf.get("max_temp") or {}
+            return {
+                "min": mins.get("repr"),
+                "max": maxs.get("repr")
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+
+    @staticmethod
+    def decode_period(period):
+        """Retorna um ditc legivel de um periodo de forecast."""
+        try:
+            ptype = period.get("type", "")
+            start = period.get("start_time", {}).get("repr", "")
+            end = period.get("end_time", {}).get("repr", "")
+            wind = TAFDecoder.extract_wind(period)
+            vis = TAFDecoder.extract_visibility(period)
+            clouds = TAFDecoder.extract_clouds(period)
+            rules = period.get("flight_rules", "")
+            return {
+                "type": ptype,
+                "start": start,
+                "end": end,
+                "wind_text": f"{wind['speed']} nós ({wind['direction_text']})" if wind else "N/D",
+                "vis_text": f"{vis['distance']} {vis['unit']}" if vis else "N/D",
+                "clouds_text": ", ".join([f"{c['type']} {c['altitude_text']}" for c in (clouds or [])]) or "N/D",
+                "rules": rules
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+
+
 class METARDecoder:
     """Decodificador e extrator de dados METAR baseado no formato da API CheckWX"""
     
@@ -1378,16 +1474,24 @@ class WeatherDashboard(ctk.CTkFrame):
         )
         self.taf_raw_label.pack(anchor="w", pady=(0, 5))
 
-        # Períodos do TAF (forecast)
-        self.taf_periods_label = ctk.CTkLabel(
+        # Container de períodos decodificados (estilo METAR)
+        self.taf_periods_container = ctk.CTkFrame(
             taf_content,
+            fg_color=COLORS["bg_element"],
+            corner_radius=10
+        )
+        self.taf_periods_container.pack(anchor="w", fill="x", pady=(5, 0), padx=(0, 5))
+
+        # Label informativa dentro do container
+        self.taf_periods_label = ctk.CTkLabel(
+            self.taf_periods_container,
             text="",
             font=("Segoe UI", 10),
             text_color=COLORS["text_secondary"],
             justify="left",
-            wraplength=700
+            wraplength=680
         )
-        self.taf_periods_label.pack(anchor="w")
+        self.taf_periods_label.pack(anchor="w", padx=12, pady=10)
 
     def _refresh_taf(self):
         """Atualiza o TAF do aeroporto atual"""
@@ -1415,14 +1519,20 @@ class WeatherDashboard(ctk.CTkFrame):
                     return
                 self.taf_loading_label.configure(text=f"TAF de {icao} (válido até {taf.get('end_time', {}).get('repr', 'N/D')})")
                 self.taf_raw_label.configure(text=taf.get("raw", ""))
-                # Resumo dos períodos de forecast
+                # Resumo decodificado dos períodos de forecast (estilo METAR)
                 periods = taf.get("forecast", [])
                 if periods:
                     lines_txt = []
                     for p in periods[:6]:
-                        txt = p.get("raw", "")
-                        if txt:
-                            lines_txt.append(f"• {txt}")
+                        d = TAFDecoder.decode_period(p)
+                        if not d:
+                            continue
+                        header = f"[{d['type']} {d['start']}→{d['end']}]"
+                        if d["rules"]:
+                            header += f"  {d['rules']}"
+                        lines_txt.append(f"• {header}")
+                        lines_txt.append(f"   Vento: {d['wind_text']}   Vis: {d['vis_text']}")
+                        lines_txt.append(f"   Nuvens: {d['clouds_text']}")
                     self.taf_periods_label.configure(text="\n".join(lines_txt))
                 else:
                     self.taf_periods_label.configure(text="Sem períodos de forecast detalhados.")
