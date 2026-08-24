@@ -5,7 +5,7 @@ Desenvolvido com CustomTkinter - Dark Mode Moderno e Minimalista
 Integração com API CheckWX para dados METAR decodificados
 """
 
-__version__ = "1.1"
+__version__ = "1.2"
 
 import customtkinter as ctk
 from tkinter import ttk
@@ -263,6 +263,50 @@ class NOTAMClient:
                 for notam in notam_pattern:
                     notams.append({"raw": notam.strip(), "decoded": self._decode_notam(notam.strip())})
         return notams
+
+class TAFClient:
+    """Cliente para obter TAF (Terminal Aerodrome Forecast) via AVWX REST API.
+
+    Endpoint: https://avwx.rest/api/taf/{icao}
+    Autenticacao: header "Authorization: TOKEN {key}"
+    """
+
+    def __init__(self, api_key):
+        self.api_key = api_key
+        self.base_url = "https://avwx.rest/api/taf"
+        self.headers = {
+            "Authorization": f"TOKEN {self.api_key}",
+            "Content-Type": "application/json"
+        }
+        self.timeout = 20
+
+    def get_taf(self, icao_code):
+        """Busca TAF para um codigo ICAO. Retorna: (dict_taf, erro)."""
+        icao_code = icao_code.strip().upper()
+        if not icao_code or len(icao_code) != 4:
+            return None, "Codigo ICAO invalido. Use 4 caracteres (ex: SBGR)"
+
+        url = f"{self.base_url}/{icao_code}"
+        try:
+            response = requests.get(url, headers=self.headers, timeout=self.timeout)
+        except requests.exceptions.RequestException:
+            return None, "Erro de conexao com AVWX (TAF)"
+
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                raw = data.get("raw", "")
+                if not raw:
+                    return None, "Nenhum TAF disponivel para este aeroporto"
+                return data, None
+            except (json.JSONDecodeError, ValueError):
+                return None, "Resposta invalida da AVWX (TAF)"
+        elif response.status_code == 401:
+            return None, "Chave de API invalida (TAF)"
+        elif response.status_code == 404:
+            return None, "Estacao nao encontrada (TAF)"
+        else:
+            return None, f"AVWX retornou status {response.status_code} (TAF)"
 
 
 class SearchHistory:
@@ -687,10 +731,11 @@ class METARDecoder:
 class WeatherDashboard(ctk.CTkFrame):
     """Painel principal do dashboard meteorológico"""
     
-    def __init__(self, parent, api_client, notam_client, history):
+    def __init__(self, parent, api_client, notam_client, taf_client, history):
         super().__init__(parent, fg_color=COLORS["bg_dark"])
         self.api_client = api_client
         self.notam_client = notam_client
+        self.taf_client = taf_client
         self.history = history
         self.current_data = None
         self.current_notams = None
@@ -722,6 +767,12 @@ class WeatherDashboard(ctk.CTkFrame):
         
         # Seção de NOTAMs
         self._build_notam_section(self.scroll_frame)
+        
+        # Espaçamento
+        ctk.CTkLabel(self.scroll_frame, text="", font=("Segoe UI", 10)).pack()
+        
+        # Seção de TAF
+        self._build_taf_section(self.scroll_frame)
         
         # Rodapé com METAR bruto
         self._build_footer(self.scroll_frame)
@@ -1090,7 +1141,7 @@ class WeatherDashboard(ctk.CTkFrame):
         
         ctk.CTkLabel(
             header_row,
-            text="📋 NOTAMs",
+            text="📋 NOTAMs (W.I.P)",
             font=("Segoe UI", 14, "bold"),
             text_color=COLORS["accent_secondary"]
         ).pack(side="left")
@@ -1143,6 +1194,120 @@ class WeatherDashboard(ctk.CTkFrame):
         )
         self.notam_empty_label.pack(pady=10)
     
+
+    def _build_taf_section(self, parent):
+        """Constrói a seção de TAF (Terminal Aerodrome Forecast)"""
+        self.taf_frame = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["bg_card"],
+            corner_radius=12,
+            border_width=1,
+            border_color=COLORS["border"]
+        )
+        self.taf_frame.pack(fill="x", pady=(0, 10))
+
+        taf_content = ctk.CTkFrame(self.taf_frame, fg_color="transparent")
+        taf_content.pack(fill="x", padx=20, pady=15)
+
+        # Título da seção
+        header_row = ctk.CTkFrame(taf_content, fg_color="transparent")
+        header_row.pack(fill="x", pady=(0, 10))
+
+        ctk.CTkLabel(
+            header_row,
+            text="🌤️ TAF (Previsão Terminal)",
+            font=("Segoe UI", 14, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(side="left")
+
+        # Botão de refresh de TAF
+        self.refresh_taf_btn = ctk.CTkButton(
+            header_row,
+            text="↻ Atualizar TAF",
+            font=("Segoe UI", 10),
+            height=28,
+            width=120,
+            fg_color=COLORS["bg_element"],
+            hover_color=COLORS["accent_primary"],
+            border_width=1,
+            border_color=COLORS["border"],
+            command=self._refresh_taf
+        )
+        self.refresh_taf_btn.pack(side="right")
+
+        # Label de status/carregamento
+        self.taf_loading_label = ctk.CTkLabel(
+            taf_content,
+            text="Pesquise um aeroporto para ver o TAF",
+            font=("Segoe UI", 11),
+            text_color=COLORS["text_secondary"]
+        )
+        self.taf_loading_label.pack(anchor="w", pady=(0, 5))
+
+        # TAF bruto (texto monoespaçado)
+        self.taf_raw_label = ctk.CTkLabel(
+            taf_content,
+            text="",
+            font=("Courier New", 11),
+            text_color=COLORS["text_primary"],
+            justify="left",
+            wraplength=700
+        )
+        self.taf_raw_label.pack(anchor="w", pady=(0, 5))
+
+        # Períodos do TAF (forecast)
+        self.taf_periods_label = ctk.CTkLabel(
+            taf_content,
+            text="",
+            font=("Segoe UI", 10),
+            text_color=COLORS["text_secondary"],
+            justify="left",
+            wraplength=700
+        )
+        self.taf_periods_label.pack(anchor="w")
+
+    def _refresh_taf(self):
+        """Atualiza o TAF do aeroporto atual"""
+        if self.current_data:
+            icao = self.icao_entry.get().strip()
+            if not icao and self.history.get_history():
+                icao = self.history.get_history()[0]
+            if icao:
+                self._fetch_taf(icao)
+
+    def _fetch_taf(self, icao):
+        """Busca TAF para o código ICAO e atualiza a interface"""
+        self.refresh_taf_btn.configure(state="disabled")
+        self.taf_loading_label.configure(text=f"Buscando TAF para {icao}...")
+        self.taf_raw_label.configure(text="")
+        self.taf_periods_label.configure(text="")
+
+        def fetch_taf_data():
+            taf, error = self.taf_client.get_taf(icao)
+
+            def on_complete():
+                self.refresh_taf_btn.configure(state="normal")
+                if error:
+                    self.taf_loading_label.configure(text=error)
+                    return
+                self.taf_loading_label.configure(text=f"TAF de {icao} (válido até {taf.get('end_time', {}).get('repr', 'N/D')})")
+                self.taf_raw_label.configure(text=taf.get("raw", ""))
+                # Resumo dos períodos de forecast
+                periods = taf.get("forecast", [])
+                if periods:
+                    lines_txt = []
+                    for p in periods[:6]:
+                        txt = p.get("raw", "")
+                        if txt:
+                            lines_txt.append(f"• {txt}")
+                    self.taf_periods_label.configure(text="\n".join(lines_txt))
+                else:
+                    self.taf_periods_label.configure(text="Sem períodos de forecast detalhados.")
+
+            self.after(0, on_complete)
+
+        threading.Thread(target=fetch_taf_data, daemon=True).start()
+
     def _build_footer(self, parent):
         """Constrói o rodapé com METAR bruto"""
         self.footer_frame = ctk.CTkFrame(
@@ -1280,8 +1445,9 @@ class WeatherDashboard(ctk.CTkFrame):
                         # Reexibe o conteúdo ANTES de atualizar (evita estado de loading travado)
                         self._hide_loading()
                         self._update_ui(data)
-                        # Automatically fetch NOTAMs after METAR is loaded
+                        # Automatically fetch NOTAMs and TAF after METAR is loaded
                         self._fetch_notams(icao)
+                        self._fetch_taf(icao)
                 except Exception as e:
                     # Em caso de falha inesperada, garante que a UI volta ao estado normal
                     print(f"[WARN] Erro em on_complete: {e}")
@@ -1531,10 +1697,11 @@ class App(ctk.CTk):
         # Inicializa componentes
         self.api_client = METARClient(API_KEY)
         self.notam_client = NOTAMClient(NOTAM_API_KEY)
+        self.taf_client = TAFClient(NOTAM_API_KEY)
         self.history = SearchHistory()
         
         # Inicializa dashboard
-        self.dashboard = WeatherDashboard(self, self.api_client, self.notam_client, self.history)
+        self.dashboard = WeatherDashboard(self, self.api_client, self.notam_client, self.taf_client, self.history)
         self.dashboard.pack(fill="both", expand=True)
         
         # Centraliza a janela
