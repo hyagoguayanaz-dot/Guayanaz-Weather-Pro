@@ -5,7 +5,7 @@ Desenvolvido com CustomTkinter - Dark Mode Moderno e Minimalista
 Integração com API CheckWX para dados METAR decodificados
 """
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 import customtkinter as ctk
 from tkinter import ttk
@@ -20,7 +20,8 @@ from tkinter import messagebox
 import math
 
 # Configurações globais da API
-API_KEY = "c59d4cb8993449129e08a5e7d77da065"
+API_KEY = "c59d4cb8993449129e08a5e7d77da065"  # CheckWX (METAR)
+NOTAM_API_KEY = "B_AC7rLAZLzQ46sEUIhLxkF0p1UCuS27t76Sj8nEVyU"  # AVWX REST API (NOTAMs)
 BASE_URL = "https://api.checkwx.com/metar/"
 HISTORY_FILE = "search_history.json"
 
@@ -108,214 +109,159 @@ class METARClient:
 
 
 class NOTAMClient:
-    """Cliente para obter NOTAMs de aeroportos.
-    
-    Esta classe tenta múltiplas fontes de NOTAM:
-    1. CheckWX API (endpoint experimental - pode não estar disponível em todos os planos)
-    2. FAA NOTAM API (via soa.smext.faa.gov)
-    3. AviationWeather.gov (via scraping)
-    
-    NOTA: NOTAMs gratuitos são limitados. A CheckWX API não documenta oficialmente
-    NOTAMs em seu OpenAPI spec. Usuários com assinatura premium podem ter acesso.
+    """Cliente para obter NOTAMs de aeroportos via AVWX REST API.
+
+    Fonte primaria: AVWX REST API (https://avwx.rest) - endpoint /api/notam/{icao}
+    Autenticacao: header "Authorization: TOKEN {key}"
+
+    NOTA: o acesso a NOTAMs na AVWX exige plano enterprise. Com uma chave de
+    plano free, a API retorna 403 informando que o plano deve ser enterprise.
+    Nesse caso, exibimos uma mensagem clara ao usuario.
     """
-    
+
     def __init__(self, api_key):
         self.api_key = api_key
-        self.base_url = "https://api.checkwx.com"
+        self.base_url = "https://avwx.rest/api"
         self.headers = {
-            "X-API-Key": self.api_key,
+            "Authorization": f"TOKEN {self.api_key}",
             "Content-Type": "application/json"
         }
-        self.timeout = 15
-    
+        self.timeout = 20
+
     def get_notams(self, icao_code):
-        """
-        Busca NOTAMs para um código ICAO específico
-        Retorna: (lista de NOTAMs decodificadas, erro)
-        """
+        """Busca NOTAMs para um codigo ICAO. Retorna: (lista, erro)."""
         icao_code = icao_code.strip().upper()
-        
+
         if not icao_code or len(icao_code) != 4:
-            return None, "Código ICAO inválido. Use 4 caracteres (ex: SBGR)"
-        
-        # Primeira tentativa: usar o endpoint experimental da CheckWX
-        notams, error = self._fetch_from_checkwx(icao_code)
+            return None, "Codigo ICAO invalido. Use 4 caracteres (ex: SBGR)"
+
+        # Tentativa principal: AVWX REST API
+        notams, error, plan_blocked = self._fetch_from_avwx(icao_code)
+        if plan_blocked:
+            # Plano free nao tem acesso a NOTAMs - informa claramente
+            return [], (
+                "NOTAMs exigem plano ENTERPRISE da AVWX. "
+                "A chave atual (plano free) nao permite acesso a este recurso. "
+                "Faça upgrade em https://account.avwx.rest para habilitar NOTAMs."
+            )
         if notams and len(notams) > 0:
             return notams, None
-        
-        # Segunda tentativa: usar o serviço da FAA
+
+        # Fallbacks (fontes publicas, podem estar indisponiveis neste ambiente)
         notams, error = self._fetch_from_faa(icao_code)
         if notams and len(notams) > 0:
             return notams, None
-        
-        # Terceira tentativa: AviationWeather.gov
+
         notams, error = self._fetch_from_aviation_weather(icao_code)
         if notams and len(notams) > 0:
             return notams, None
-        
-        # Se todas as tentativas falharem, retornar mensagem amigável
-        return [], "NOTAMs temporariamente indisponíveis para este aeroporto. Tente novamente mais tarde."
-    
-    def _parse_notams(self, raw_data):
-        """Parse NOTAM data from CheckWX format"""
+
+        return [], "NOTAMs temporariamente indisponiveis para este aeroporto. Tente novamente mais tarde."
+
+    def _fetch_from_avwx(self, icao_code):
+        """Tenta obter NOTAMs da AVWX REST API.
+
+        Retorna: (lista_de_notams, erro, plano_bloqueado)
+        """
+        url = f"{self.base_url}/notam/{icao_code}"
+        try:
+            response = requests.get(url, headers=self.headers, timeout=self.timeout)
+        except Exception:
+            return [], "Erro de conexao com AVWX", False
+
+        if response.status_code == 200:
+            try:
+                data = response.json()
+                notams = data.get("data", [])
+                if isinstance(notams, list) and len(notams) > 0:
+                    return self._parse_avwx(notams), None, False
+                return [], "Nenhum NOTAM ativo para este aeroporto", False
+            except (json.JSONDecodeError, ValueError):
+                return [], "Resposta invalida da AVWX", False
+
+        if response.status_code == 403:
+            # Plano free sem acesso a NOTAMs
+            return [], "Plano sem acesso a NOTAMs", True
+
+        return [], f"AVWX retornou status {response.status_code}", False
+
+    def _parse_avwx(self, raw_list):
+        """Converte a lista 'data' da AVWX em dicionarios de NOTAM."""
         notams = []
-        
-        # Handle list format
-        if isinstance(raw_data, list):
-            for item in raw_data:
-                if isinstance(item, str):
-                    notams.append({
-                        "raw": item,
-                        "decoded": self._decode_notam(item)
-                    })
-                elif isinstance(item, dict):
-                    notams.append({
-                        "raw": item.get("raw_text", item.get("raw", "")),
-                        "decoded": item
-                    })
-        elif isinstance(raw_data, dict):
-            notams.append({
-                "raw": raw_data.get("raw_text", raw_data.get("raw", "")),
-                "decoded": raw_data
-            })
-        
+        for item in raw_list:
+            if isinstance(item, str):
+                notams.append({"raw": item, "decoded": self._decode_notam(item)})
+            elif isinstance(item, dict):
+                body = item.get("body") or item.get("raw_text") or item.get("raw") or ""
+                notams.append({"raw": body, "decoded": self._decode_notam(body)})
         return notams
-    
+
     def _decode_notam(self, raw_notam):
-        """Simple NOTAM decoder - extracts key components"""
-        # NOTAM format: NOTAM Number, Q Code, Location, Text
-        decoded = {
-            "number": "",
-            "series": "",
-            "icao": "",
-            "content": raw_notam,
-            "type": "N/A"
-        }
-        
-        # Try to parse basic NOTAM structure
+        """Decoder simples de NOTAM - extrai componentes chave."""
+        import re
+        decoded = {"number": "", "series": "", "icao": "", "content": raw_notam, "type": "N/A"}
         if raw_notam:
-            # Extract NOTAM number and series
-            import re
-            # Match typical NOTAM format: e.g., "M5016/24" or "SBGR/M5016/24"
             match = re.search(r'([A-Z])(\d+)/(\d+)', raw_notam)
             if match:
                 decoded["series"] = match.group(1)
                 decoded["number"] = f"{match.group(1)}{match.group(2)}/{match.group(3)}"
-            
-            # Try to determine type
             if "RWY" in raw_notam or "RW" in raw_notam:
                 decoded["type"] = "Pista"
             elif "TAXIWAY" in raw_notam or "TWY" in raw_notam:
                 decoded["type"] = "Taxiway"
             elif "AIRSPACE" in raw_notam or "AD" in raw_notam:
-                decoded["type"] = "Espaço Aéreo"
+                decoded["type"] = "Espaco Aereo"
             elif "OBSTACLE" in raw_notam or "OBST" in raw_notam:
-                decoded["type"] = "Obstáculo"
-        
+                decoded["type"] = "Obstaculo"
         return decoded
-    
-    def _fetch_from_checkwx(self, icao_code):
-        """Tenta obter NOTAMs do endpoint experimental da CheckWX"""
-        urls_to_try = [
-            f"{self.base_url}/v2/metar/{icao_code}/notam?response_type=raw",
-            f"{self.base_url}/metar/{icao_code}/notam?response_type=raw",
-            f"{self.base_url}/metar/{icao_code}/notam",
-            f"{self.base_url}/v2/metar/{icao_code}/notam",
-        ]
-        
-        for url in urls_to_try:
-            try:
-                response = requests.get(url, headers=self.headers, timeout=self.timeout)
-                
-                if response.status_code == 200:
-                    try:
-                        data = response.json()
-                        if "data" in data and len(data["data"]) > 0:
-                            return self._parse_notams(data["data"]), None
-                        elif "notams" in data and len(data["notams"]) > 0:
-                            return self._parse_notams(data["notams"]), None
-                    except (json.JSONDecodeError, KeyError):
-                        pass
-            except Exception:
-                continue
-        
-        return [], "CheckWX NOTAM endpoint não disponível"
-    
+
     def _fetch_from_faa(self, icao_code):
-        """Tenta obter NOTAMs do serviço da FAA via API (se acessível)"""
-        # Esta é uma implementação de fallback para quando a FAA API estiver disponível
+        """Fallback: FAA NOTAM API (pode nao estar acessivel neste ambiente)."""
         urls_to_try = [
             f"http://soa.smext.faa.gov/asws/api/notam/retrieval?icaoIdent={icao_code}&numberOfBooleans=0",
             f"https://soa.smext.faa.gov/asws/api/notam/retrieval?icaoIdent={icao_code}",
             f"https://notamsearch.faa.gov/api/notam/retrieve?icaoIdent={icao_code}",
         ]
-        
         for url in urls_to_try:
             try:
-                response = requests.get(
-                    url, 
-                    headers={"Accept": "application/json"}, 
-                    timeout=self.timeout
-                )
+                response = requests.get(url, headers={"Accept": "application/json"}, timeout=self.timeout)
                 if response.status_code == 200:
-                    return self._parse_notams(response.json()), None
+                    return self._parse_notams_generic(response.json()), None
             except Exception:
                 continue
-        
         return None, "FAA NOTAM service unavailable"
-    
+
     def _fetch_from_aviation_weather(self, icao_code):
-        """Tenta obter NOTAMs do AviationWeather.gov (via scraping)"""
+        """Fallback: AviationWeather.gov (pode nao estar acessivel neste ambiente)."""
         try:
-            # Tentativa 1: usar o endpoint XML do AviationWeather
             url = f"https://aviationweather.gov/cgi-bin/data/notams.php?ids={icao_code}"
             response = requests.get(url, timeout=self.timeout, verify=False)
-            
             if response.status_code == 200 and len(response.text) > 0:
-                # Parse o XML/HTML retornado
                 return self._parse_notam_xml(response.text), None
-            
-            # Tentativa 2: usar o endpoint REST do AviationWeather
-            url2 = f"https://aviationweather.gov/adds/dataserver_current.php"
-            params = {
-                'dataSource': 'notams',
-                'requestType': 'retrieve',
-                'format': 'json',
-                'icaoId': icao_code,
-                'hoursBeforeNow': '24'
-            }
-            response = requests.get(url2, params=params, timeout=self.timeout, verify=False)
-            
-            if response.status_code == 200 and len(response.text) > 0:
-                try:
-                    data = response.json()
-                    if 'request' in data and 'NOTAM' in data['request']:
-                        return self._parse_notam_xml(data['request']['NOTAM']), None
-                except:
-                    pass
-                    
-        except Exception as e:
+        except Exception:
             pass
-        
         return None, "AviationWeather NOTAM service unavailable"
-    
-    def _parse_notam_xml(self, content):
-        """Parse NOTAM data from XML/HTML content"""
-        import re
-        
-        # Try to extract NOTAM entries from XML
+
+    def _parse_notams_generic(self, content):
         notams = []
-        
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, str):
+                    notams.append({"raw": item, "decoded": self._decode_notam(item)})
+                elif isinstance(item, dict):
+                    body = item.get("raw_text", item.get("raw", ""))
+                    notams.append({"raw": body, "decoded": self._decode_notam(body)})
+        return notams
+
+    def _parse_notam_xml(self, content):
+        """Parse NOTAM data from XML/HTML content (fallback)."""
+        import re
+        notams = []
         if isinstance(content, str):
-            # Look for NOTAM patterns in the content
             notam_pattern = re.findall(r'NOTAM\s*[^<]*', content, re.IGNORECASE)
             if notam_pattern:
                 for notam in notam_pattern:
-                    notams.append({
-                        "raw": notam.strip(),
-                        "decoded": self._decode_notam(notam.strip())
-                    })
-        
+                    notams.append({"raw": notam.strip(), "decoded": self._decode_notam(notam.strip())})
         return notams
 
 
@@ -1584,7 +1530,7 @@ class App(ctk.CTk):
         
         # Inicializa componentes
         self.api_client = METARClient(API_KEY)
-        self.notam_client = NOTAMClient(API_KEY)
+        self.notam_client = NOTAMClient(NOTAM_API_KEY)
         self.history = SearchHistory()
         
         # Inicializa dashboard

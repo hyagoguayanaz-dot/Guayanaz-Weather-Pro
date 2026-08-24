@@ -1,6 +1,6 @@
 # Guayanaz Weather PRO
 
-Aplicativo Desktop de Meteorologia para Aviação - **Versão 1.0**
+Aplicativo Desktop de Meteorologia para Aviação - **Versão 1.1**
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11+-blue)](https://www.python.org/)
@@ -10,18 +10,24 @@ Um aplicativo moderno e elegante para monitoramento de condições meteorológic
 
 ## 📋 Características
 
-- **Consulta METAR decodificada** de qualquer aeroporto do mundo via código ICAO
+- **Consulta METAR decodificada** de qualquer aeroporto do mundo via código ICAO (API CheckWX)
 - **Dark Mode moderno** e minimalista com acentos neon
 - **Categoria de voo dinâmica** (VFR/MVFR/IFR/LIFR) com cores distintivas
 - **Bússola de vento** visual interativa
 - **Dashboard interativo** com 6 cartões de métricas
-- **Seção de NOTAMs** com busca automática e botão de atualização
+- **Seção de NOTAMs** com busca automática (AVWX REST API) e botão de atualização
 - **Histórico de buscas** com chips clicáveis
 - **Cópia de METAR bruto** com um clique
 - **Threading não-bloqueante** para requisições API sem travar a UI
 - **Tratamento completo de erros** (timeout, conexão, API inválida)
 
 ## 🐛 Changelog
+
+### v1.1 (2026-08-24)
+- **NOTAMs via AVWX REST API:** integração com a chave fornecida (`B_AC7r...`) usando o endpoint correto `https://avwx.rest/api/notam/{icao}` com autenticação `Authorization: TOKEN ***`.
+- **Detecção de plano:** quando a chave é de plano *free*, a AVWX retorna `403` informando que NOTAMs exigem plano *enterprise*. O app agora identifica esse caso e exibe mensagem clara de upgrade, em vez de falhar silenciosamente.
+- **Fallbacks mantidos:** FAA e AviationWeather.gov como fontes secundárias caso a AVWX esteja indisponível.
+- **Chave NOTAM separada** (`NOTAM_API_KEY`) da chave de METAR (CheckWX).
 
 ### v1.0 (2026-08-24)
 - **Correção crítica de bug (#1):** após consultar um METAR, o próximo não carregava.
