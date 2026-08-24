@@ -105,6 +105,211 @@ class METARClient:
             return None, "Erro ao processar resposta da API."
 
 
+class NOTAMClient:
+    """Cliente para obter NOTAMs de aeroportos"""
+    
+    def __init__(self, api_key):
+        self.api_key = api_key
+        self.base_url = "https://api.checkwx.com"
+        self.headers = {
+            "X-API-Key": self.api_key,
+            "Content-Type": "application/json"
+        }
+        self.timeout = 15
+    
+    def get_notams(self, icao_code):
+        """
+        Busca NOTAMs para um código ICAO específico
+        Retorna: (lista de NOTAMs decodificadas, erro)
+        """
+        icao_code = icao_code.strip().upper()
+        
+        if not icao_code or len(icao_code) != 4:
+            return None, "Código ICAO inválido. Use 4 caracteres (ex: SBGR)"
+        
+        # Primeira tentativa: usar o endpoint da CheckWX que descobrimos
+        # O endpoint /metar/SBGR/notams existe mas requer um parâmetro específico
+        # vamos tentar diferentes formatos
+        urls_to_try = [
+            f"{self.base_url}/metar/{icao_code}/notams?response_type=raw",
+            f"{self.base_url}/metar/{icao_code}/notams?response_type=decoded",
+            f"{self.base_url}/metar/{icao_code}/notams?response_type=short",
+        ]
+        
+        for url in urls_to_try:
+            try:
+                response = requests.get(
+                    url, 
+                    headers=self.headers, 
+                    timeout=self.timeout
+                )
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    # Processar NOTAMs retornados
+                    if "data" in data and len(data["data"]) > 0:
+                        notams = self._parse_notams(data["data"])
+                        return notams, None
+                    else:
+                        return [], None
+            except Exception as e:
+                continue
+        
+        # Segunda tentativa: usar serviços alternativos via scraping
+        try:
+            notams, error = self._fetch_notam_from_faa(icao_code)
+            if notams:
+                return notams, None
+        except Exception:
+            pass
+        
+        # Terceira tentativa: serviço de NOTAM via web scraping
+        try:
+            notams, error = self._fetch_notam_from_aviationweather(icao_code)
+            if notams:
+                return notams, None
+        except Exception:
+            pass
+        
+        # Se todas as tentativas falharem, retornar mensagem amigável
+        return [], "NOTAMs temporariamente indisponíveis para este aeroporto. Tente novamente mais tarde."
+    
+    def _parse_notams(self, raw_data):
+        """Parse NOTAM data from CheckWX format"""
+        notams = []
+        
+        # Handle list format
+        if isinstance(raw_data, list):
+            for item in raw_data:
+                if isinstance(item, str):
+                    notams.append({
+                        "raw": item,
+                        "decoded": self._decode_notam(item)
+                    })
+                elif isinstance(item, dict):
+                    notams.append({
+                        "raw": item.get("raw_text", item.get("raw", "")),
+                        "decoded": item
+                    })
+        elif isinstance(raw_data, dict):
+            notams.append({
+                "raw": raw_data.get("raw_text", raw_data.get("raw", "")),
+                "decoded": raw_data
+            })
+        
+        return notams
+    
+    def _decode_notam(self, raw_notam):
+        """Simple NOTAM decoder - extracts key components"""
+        # NOTAM format: NOTAM Number, Q Code, Location, Text
+        decoded = {
+            "number": "",
+            "series": "",
+            "icao": "",
+            "content": raw_notam,
+            "type": "N/A"
+        }
+        
+        # Try to parse basic NOTAM structure
+        if raw_notam:
+            # Extract NOTAM number and series
+            import re
+            # Match typical NOTAM format: e.g., "M5016/24" or "SBGR/M5016/24"
+            match = re.search(r'([A-Z])(\d+)/(\d+)', raw_notam)
+            if match:
+                decoded["series"] = match.group(1)
+                decoded["number"] = f"{match.group(1)}{match.group(2)}/{match.group(3)}"
+            
+            # Try to determine type
+            if "RWY" in raw_notam or "RW" in raw_notam:
+                decoded["type"] = "Pista"
+            elif "TAXIWAY" in raw_notam or "TWY" in raw_notam:
+                decoded["type"] = "Taxiway"
+            elif "AIRSPACE" in raw_notam or "AD" in raw_notam:
+                decoded["type"] = "Espaço Aéreo"
+            elif "OBSTACLE" in raw_notam or "OBST" in raw_notam:
+                decoded["type"] = "Obstáculo"
+        
+        return decoded
+    
+    def _fetch_notam_from_faa(self, icao_code):
+        """Tenta obter NOTAMs do serviço da FAA via API (se acessível)"""
+        # Esta é uma implementação de fallback para quando a FAA API estiver disponível
+        urls_to_try = [
+            f"http://soa.smext.faa.gov/asws/api/notam/retrieval?icaoIdent={icao_code}&numberOfBooleans=0",
+            f"https://soa.smext.faa.gov/asws/api/notam/retrieval?icaoIdent={icao_code}",
+            f"https://notamsearch.faa.gov/api/notam/retrieve?icaoIdent={icao_code}",
+        ]
+        
+        for url in urls_to_try:
+            try:
+                response = requests.get(
+                    url, 
+                    headers={"Accept": "application/json"}, 
+                    timeout=self.timeout
+                )
+                if response.status_code == 200:
+                    return self._parse_notams(response.json()), None
+            except Exception:
+                continue
+        
+        return None, "FAA NOTAM service unavailable"
+    
+    def _fetch_notam_from_aviationweather(self, icao_code):
+        """Tenta obter NOTAMs do AviationWeather.gov (via scraping)"""
+        try:
+            # Tentativa 1: usar o endpoint XML do AviationWeather
+            url = f"https://aviationweather.gov/cgi-bin/data/notams.php?ids={icao_code}"
+            response = requests.get(url, timeout=self.timeout, verify=False)
+            
+            if response.status_code == 200 and len(response.text) > 0:
+                # Parse o XML/HTML retornado
+                return self._parse_notam_xml(response.text), None
+            
+            # Tentativa 2: usar o endpoint REST do AviationWeather
+            url2 = f"https://aviationweather.gov/adds/dataserver_current.php"
+            params = {
+                'dataSource': 'notams',
+                'requestType': 'retrieve',
+                'format': 'json',
+                'icaoId': icao_code,
+                'hoursBeforeNow': '24'
+            }
+            response = requests.get(url2, params=params, timeout=self.timeout, verify=False)
+            
+            if response.status_code == 200 and len(response.text) > 0:
+                try:
+                    data = response.json()
+                    if 'request' in data and 'NOTAM' in data['request']:
+                        return self._parse_notam_xml(data['request']['NOTAM']), None
+                except:
+                    pass
+                    
+        except Exception as e:
+            pass
+        
+        return None, "AviationWeather NOTAM service unavailable"
+    
+    def _parse_notam_xml(self, content):
+        """Parse NOTAM data from XML/HTML content"""
+        import re
+        
+        # Try to extract NOTAM entries from XML
+        notams = []
+        
+        if isinstance(content, str):
+            # Look for NOTAM patterns in the content
+            notam_pattern = re.findall(r'NOTAM\s*[^<]*', content, re.IGNORECASE)
+            if notam_pattern:
+                for notam in notam_pattern:
+                    notams.append({
+                        "raw": notam.strip(),
+                        "decoded": self._decode_notam(notam.strip())
+                    })
+        
+        return notams
+
+
 class SearchHistory:
     """Gerencia o histórico de buscas recentes"""
     
@@ -527,11 +732,13 @@ class METARDecoder:
 class WeatherDashboard(ctk.CTkFrame):
     """Painel principal do dashboard meteorológico"""
     
-    def __init__(self, parent, api_client, history):
+    def __init__(self, parent, api_client, notam_client, history):
         super().__init__(parent, fg_color=COLORS["bg_dark"])
         self.api_client = api_client
+        self.notam_client = notam_client
         self.history = history
         self.current_data = None
+        self.current_notams = None
         self._build_ui()
     
     def _build_ui(self):
@@ -554,6 +761,12 @@ class WeatherDashboard(ctk.CTkFrame):
         
         # Grid de cartões
         self._build_metrics_grid(self.scroll_frame)
+        
+        # Espaçamento
+        ctk.CTkLabel(self.scroll_frame, text="", font=("Segoe UI", 10)).pack()
+        
+        # Seção de NOTAMs
+        self._build_notam_section(self.scroll_frame)
         
         # Rodapé com METAR bruto
         self._build_footer(self.scroll_frame)
@@ -899,6 +1112,79 @@ class WeatherDashboard(ctk.CTkFrame):
         for i in range(2):
             self.metrics_grid.grid_rowconfigure(i, weight=1)
     
+    def _build_notam_section(self, parent):
+        """Constrói a seção de NOTAMs"""
+        self.notam_frame = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["bg_card"],
+            corner_radius=12,
+            border_width=1,
+            border_color=COLORS["border"]
+        )
+        self.notam_frame.pack(fill="x", pady=(0, 10))
+        
+        notam_content = ctk.CTkFrame(self.notam_frame, fg_color="transparent")
+        notam_content.pack(fill="x", padx=20, pady=15)
+        
+        # Título da seção
+        header_row = ctk.CTkFrame(notam_content, fg_color="transparent")
+        header_row.pack(fill="x", pady=(0, 10))
+        
+        ctk.CTkLabel(
+            header_row,
+            text="📋 NOTAMs",
+            font=("Segoe UI", 14, "bold"),
+            text_color=COLORS["accent_secondary"]
+        ).pack(side="left")
+        
+        # Botão de refresh de NOTAMs
+        self.refresh_notam_btn = ctk.CTkButton(
+            header_row,
+            text="↻ Atualizar NOTAMs",
+            font=("Segoe UI", 10),
+            height=28,
+            width=120,
+            fg_color=COLORS["bg_element"],
+            hover_color=COLORS["accent_primary"],
+            border_width=1,
+            border_color=COLORS["border"],
+            command=self._refresh_notams
+        )
+        self.refresh_notam_btn.pack(side="right")
+        
+        # Estado de carregamento NOTAMs
+        self.notam_loading_label = ctk.CTkLabel(
+            notam_content,
+            text="Clique em 'Atualizar NOTAMs' para carregar NOTAMs do aeroporto",
+            font=("Segoe UI", 11),
+            text_color=COLORS["text_secondary"]
+        )
+        self.notam_loading_label.pack(anchor="w", pady=(0, 10))
+        
+        # Container de NOTAMs
+        self.notam_list_container = ctk.CTkFrame(notam_content, fg_color="transparent")
+        self.notam_list_container.pack(fill="x", anchor="w")
+        
+        # Frame para a lista de NOTAMs scrollável
+        self.notam_scroll = ctk.CTkScrollableFrame(
+            self.notam_list_container,
+            height=200,
+            fg_color=COLORS["bg_element"],
+            corner_radius=8,
+            scrollbar_button_color=COLORS["accent_primary"],
+            scrollbar_button_hover_color=COLORS["accent_secondary"]
+        )
+        self.notam_scroll.pack_propagate(False)
+        
+        # Estado vazio
+        self.notam_empty_label = ctk.CTkLabel(
+            self.notam_scroll,
+            text="Nenhuma NOTAM disponível",
+            font=("Segoe UI", 11),
+            text_color=COLORS["text_secondary"]
+        )
+        self.notam_empty_label.pack(pady=10)
+    
     def _build_footer(self, parent):
         """Constrói o rodapé com METAR bruto"""
         self.footer_frame = ctk.CTkFrame(
@@ -1019,6 +1305,8 @@ class WeatherDashboard(ctk.CTkFrame):
                     self.current_data = data
                     self._update_ui(data)
                     self._hide_loading()
+                    # Automatically fetch NOTAMs after METAR is loaded
+                    self._fetch_notams(icao)
             
             self.after(0, on_complete)
         
@@ -1032,7 +1320,94 @@ class WeatherDashboard(ctk.CTkFrame):
                 icao = self.history.get_history()[0]
             if icao:
                 self._search_icao(icao)
+                # The NOTAMs will be automatically fetched in _search_icao's on_complete callback
     
+    def _refresh_notams(self):
+        """Atualiza os NOTAMs do aeroporto atual"""
+        if self.current_data:
+            icao = self.icao_entry.get().strip()
+            if not icao and self.history.get_history():
+                icao = self.history.get_history()[0]
+            if icao:
+                self._fetch_notams(icao)
+    
+    def _fetch_notams(self, icao):
+        """Busca NOTAMs para o código ICAO e atualiza a interface"""
+        # Mostra estado de carregamento
+        self.refresh_notam_btn.configure(state="disabled")
+        self.notam_loading_label.configure(text=f"Buscando NOTAMs para {icao}...")
+        self.notam_empty_label.pack_forget()
+        
+        # Thread para requisição NOTAM
+        def fetch_notam_data():
+            notams, error = self.notam_client.get_notams(icao)
+            
+            def on_complete():
+                self.refresh_notam_btn.configure(state="normal")
+                if error:
+                    if notams is None or len(notams) == 0:
+                        self.notam_loading_label.configure(text=error)
+                        self.notam_empty_label.configure(text="Nenhuma NOTAM disponível")
+                        self.notam_empty_label.pack(pady=10)
+                else:
+                    self.current_notams = notams
+                    self._update_notam_ui(notams)
+            
+            self.after(0, on_complete)
+        
+        threading.Thread(target=fetch_notam_data, daemon=True).start()
+    
+    def _update_notam_ui(self, notams):
+        """Atualiza a interface com os NOTAMs recebidos"""
+        # Limpa o container
+        for widget in self.notam_scroll.winfo_children():
+            widget.destroy()
+        
+        if not notams or len(notams) == 0:
+            self.notam_loading_label.configure(text="Nenhuma NOTAM disponível para este aeroporto.")
+            self.notam_empty_label = ctk.CTkLabel(
+                self.notam_scroll,
+                text="Nenhuma NOTAM disponível",
+                font=("Segoe UI", 11),
+                text_color=COLORS["text_secondary"]
+            )
+            self.notam_empty_label.pack(pady=10)
+            return
+        
+        self.notam_loading_label.configure(text=f"Total: {len(notams)} NOTAM(s) encontrada(s)")
+        
+        for notam in notams:
+            notam_card = ctk.CTkFrame(
+                self.notam_scroll,
+                fg_color=COLORS["bg_element"],
+                corner_radius=8,
+                border_width=1,
+                border_color=COLORS["border"]
+            )
+            notam_card.pack(fill="x", pady=(0, 5))
+            
+            # Número da NOTAM
+            notam_num = notam.get("decoded", {}).get("number", "N/D")
+            notam_type = notam.get("decoded", {}).get("type", "N/A")
+            
+            ctk.CTkLabel(
+                notam_card,
+                text=f"#{notam_num} - {notam_type}",
+                font=("Segoe UI", 10, "bold"),
+                text_color=COLORS["accent_tertiary"]
+            ).pack(anchor="w", padx=10, pady=(8, 2))
+            
+            # Conteúdo da NOTAM (raw)
+            raw_text = notam.get("raw", "Nenhum conteúdo disponível")
+            ctk.CTkLabel(
+                notam_card,
+                text=raw_text,
+                font=("Courier New", 9),
+                text_color=COLORS["text_primary"],
+                justify="left",
+                wraplength=550
+            ).pack(anchor="w", padx=10, pady=(0, 8))
+
     def _copy_raw_metar(self):
         """Copia o METAR bruto para a área de transferência"""
         raw_text = METARDecoder.get_raw_metar(self.current_data) if self.current_data else ""
@@ -1166,10 +1541,11 @@ class App(ctk.CTk):
         
         # Inicializa componentes
         self.api_client = METARClient(API_KEY)
+        self.notam_client = NOTAMClient(API_KEY)
         self.history = SearchHistory()
         
         # Inicializa dashboard
-        self.dashboard = WeatherDashboard(self, self.api_client, self.history)
+        self.dashboard = WeatherDashboard(self, self.api_client, self.notam_client, self.history)
         self.dashboard.pack(fill="both", expand=True)
         
         # Centraliza a janela
