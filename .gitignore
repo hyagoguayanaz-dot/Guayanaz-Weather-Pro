@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.spec
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Executables (uncomment to include)
+# dist/Guayanaz Weather PRO.exe
+
+# History
+search_history.json
+
+# Logs
+*.log
+
+# PyInstaller
+*.manifest
+*.spec

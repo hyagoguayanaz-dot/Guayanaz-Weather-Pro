@@ -1,0 +1,1190 @@
+#!/usr/bin/env python3
+"""
+Guayanaz Weather PRO - Aplicação Desktop de Meteorologia para Aviação
+Desenvolvido com CustomTkinter - Dark Mode Moderno e Minimalista
+Integração com API CheckWX para dados METAR decodificados
+"""
+
+import customtkinter as ctk
+from tkinter import ttk
+import requests
+import threading
+import webbrowser
+import json
+import os
+from datetime import datetime
+import tkinter as tk
+from tkinter import messagebox
+import math
+
+# Configurações globais da API
+API_KEY = "c59d4cb8993449129e08a5e7d77da065"
+BASE_URL = "https://api.checkwx.com/metar/"
+HISTORY_FILE = "search_history.json"
+
+# Configurações de cores modernas - Dark Theme
+COLORS = {
+    "bg_dark": "#121212",
+    "bg_card": "#1E1E2E",
+    "bg_element": "#2A2A3C",
+    "text_primary": "#FFFFFF",
+    "text_secondary": "#B0B0C0",
+    "accent_primary": "#6366F1",  # Indigo
+    "accent_secondary": "#8B5CF6",  # Violet
+    "accent_tertiary": "#06B6D4",  # Cyan
+    "vfr_green": "#2ECC71",
+    "mvfr_blue": "#3498DB",
+    "ifr_red": "#E74C3C",
+    "lifr_magenta": "#9B59B6",
+    "success": "#10B981",
+    "warning": "#F59E0B",
+    "error": "#EF4444",
+    "border": "#374151",
+    "shadow": "#00000040"
+}
+
+# Configuração do CustomTkinter
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("dark-blue")
+
+
+class METARClient:
+    """Cliente para integração com a API CheckWX"""
+    
+    def __init__(self, api_key):
+        self.api_key = api_key
+        self.base_url = "https://api.checkwx.com/metar/"
+        self.headers = {
+            "X-API-Key": self.api_key,
+            "Content-Type": "application/json"
+        }
+        self.timeout = 10
+    
+    def get_metar(self, icao_code):
+        """
+        Busca dados METAR decodificados para um código ICAO específico
+        Retorna: (dados_decodificados, erro)
+        """
+        icao_code = icao_code.strip().upper()
+        
+        if not icao_code or len(icao_code) != 4:
+            return None, "Código ICAO inválido. Use 4 caracteres (ex: SBGR)"
+        
+        url = f"{self.base_url}{icao_code}/decoded"
+        
+        try:
+            response = requests.get(
+                url, 
+                headers=self.headers, 
+                timeout=self.timeout
+            )
+            
+            if response.status_code == 200:
+                data = response.json()
+                # A API retorna os dados dentro de data[0]
+                if "data" in data and len(data["data"]) > 0:
+                    return data["data"][0], None
+                elif "results" in data and data["results"] > 0 and "data" in data:
+                    return data["data"][0], None
+                else:
+                    return None, f"Nenhum dado METAR encontrado para {icao_code}."
+            elif response.status_code == 401:
+                return None, "Erro de autenticação (401). Chave API inválida."
+            elif response.status_code == 404:
+                return None, f"Aeroporto {icao_code} não encontrado (404)."
+            else:
+                return None, f"Erro HTTP {response.status_code}: {response.text}"
+                
+        except requests.exceptions.Timeout:
+            return None, "Tempo de requisição esgotado. Verifique sua conexão."
+        except requests.exceptions.ConnectionError:
+            return None, "Erro de conexão. Verifique sua internet."
+        except requests.exceptions.RequestException as e:
+            return None, f"Erro na requisição: {str(e)}"
+        except json.JSONDecodeError:
+            return None, "Erro ao processar resposta da API."
+
+
+class SearchHistory:
+    """Gerencia o histórico de buscas recentes"""
+    
+    def __init__(self, filename=HISTORY_FILE):
+        self.filename = os.path.join(os.path.dirname(__file__), filename)
+        self.history = self._load_history()
+    
+    def _load_history(self):
+        """Carrega o histórico de buscas do arquivo"""
+        try:
+            if os.path.exists(self.filename):
+                with open(self.filename, 'r') as f:
+                    return json.load(f)
+        except (json.JSONDecodeError, IOError):
+            pass
+        return []
+    
+    def _save_history(self):
+        """Salva o histórico de buscas no arquivo"""
+        try:
+            with open(self.filename, 'w') as f:
+                json.dump(self.history[:10], f, indent=2)
+        except IOError:
+            pass
+    
+    def add(self, icao_code):
+        """Adiciona um código ICAO ao histórico"""
+        icao_code = icao_code.strip().upper()
+        if icao_code in self.history:
+            self.history.remove(icao_code)
+        self.history.insert(0, icao_code)
+        self._save_history()
+    
+    def get_history(self):
+        """Retorna a lista de códigos ICAO pesquisados"""
+        return self.history
+
+
+class FlightCategoryBadge(ctk.CTkFrame):
+    """Badge visual para categoria de voo com cores dinâmicas"""
+    
+    CATEGORY_COLORS = {
+        "VFR": COLORS["vfr_green"],
+        "MVFR": COLORS["mvfr_blue"],
+        "IFR": COLORS["ifr_red"],
+        "LIFR": COLORS["lifr_magenta"]
+    }
+    
+    CATEGORY_DESCRIPTIONS = {
+        "VFR": "VFR - Boas condições de voo",
+        "MVFR": "MVFR - Condições margináveis",
+        "IFR": "IFR - Condições de IFR",
+        "LIFR": "LIFR - Baixa visibilidade"
+    }
+    
+    def __init__(self, parent, category):
+        super().__init__(parent, corner_radius=8, border_width=0)
+        self.category = category.upper()
+        color = self.CATEGORY_COLORS.get(self.category, COLORS["accent_primary"])
+        
+        self.configure(fg_color=color)
+        
+        label = ctk.CTkLabel(
+            self, 
+            text=self.category,
+            font=("Segoe UI", 16, "bold"),
+            text_color=COLORS["bg_dark"]
+        )
+        label.pack(padx=16, pady=8)
+    
+    def get_description(self):
+        """Retorna a descrição da categoria de voo"""
+        return self.CATEGORY_DESCRIPTIONS.get(self.category, "Desconhecido")
+
+
+class WindCompass(ctk.CTkFrame):
+    """Indicador visual de direção do vento (bússola)"""
+    
+    def __init__(self, parent, direction=0, speed=0, gust=0):
+        super().__init__(parent, corner_radius=10, fg_color=COLORS["bg_element"])
+        self.direction = direction
+        self.speed = speed
+        self.gust = gust
+        self._build_ui()
+    
+    def _build_ui(self):
+        """Constrói a interface da bússola do vento"""
+        # Frame principal
+        main_frame = ctk.CTkFrame(self, fg_color="transparent")
+        main_frame.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        # Canvas para a bússola
+        self.canvas = tk.Canvas(
+            main_frame,
+            width=120,
+            height=120,
+            bg=COLORS["bg_element"],
+            highlightthickness=0
+        )
+        self.canvas.pack(side="left", padx=(0, 15))
+        
+        self._draw_compass()
+        
+        # Informações do vento
+        info_frame = ctk.CTkFrame(main_frame, fg_color="transparent")
+        info_frame.pack(side="left", fill="y")
+        
+        ctk.CTkLabel(
+            info_frame,
+            text=f"{self.speed} nós",
+            font=("Segoe UI", 14, "bold"),
+            text_color=COLORS["text_primary"]
+        ).pack(anchor="w")
+        
+        if self.gust > 0:
+            ctk.CTkLabel(
+                info_frame,
+                text=f"Rajada: {self.gust} nós",
+                font=("Segoe UI", 11),
+                text_color=COLORS["text_secondary"]
+            ).pack(anchor="w")
+    
+    def _draw_compass(self):
+        """Desenha a bússola com a direção do vento"""
+        cx, cy, radius = 60, 60, 50
+        
+        # Círculo externo
+        self.canvas.create_oval(
+            cx - radius, cy - radius,
+            cx + radius, cy + radius,
+            fill=COLORS["bg_card"],
+            outline=COLORS["border"],
+            width=2
+        )
+        
+        # Pontos cardeais
+        cardinal_points = [
+            (cx, cy - radius + 8, "N", 0),
+            (cx + radius - 8, cy, "E", 90),
+            (cx, cy + radius - 8, "S", 180),
+            (cx - radius + 8, cy, "W", 270)
+        ]
+        
+        for x, y, label, angle in cardinal_points:
+            self.canvas.create_text(
+                x, y, text=label,
+                fill=COLORS["text_secondary"],
+                font=("Segoe UI", 9, "bold")
+            )
+        
+        # Seta do vento
+        angle_rad = math.radians(self.direction - 90)
+        arrow_length = radius - 15
+        tip_x = cx + arrow_length * math.cos(angle_rad)
+        tip_y = cy + arrow_length * math.sin(angle_rad)
+        
+        # Desenha a seta
+        self.canvas.create_line(
+            cx, cy, tip_x, tip_y,
+            fill=COLORS["accent_tertiary"],
+            width=3
+        )
+        
+        # Ponta da seta
+        self.canvas.create_polygon(
+            tip_x, tip_y,
+            tip_x - 6, tip_y - 6,
+            tip_x - 6, tip_y + 6,
+            fill=COLORS["accent_tertiary"]
+        )
+
+
+class METARDecoder:
+    """Decodificador e extrator de dados METAR baseado no formato da API CheckWX"""
+    
+    CLOUD_TYPES = {
+        "FEW": "Poucas nuvens",
+        "SCT": "Nuvens dispersas",
+        "BKN": "Nuvens quebradas",
+        "OVC": "Céu encoberto",
+        "SKC": "Céu claro"
+    }
+    
+    @staticmethod
+    def extract_wind(data):
+        """Extrai dados de vento do METAR decodificado"""
+        try:
+            wind_data = data.get("wind", {})
+            
+            direction = wind_data.get("degrees", 0)
+            direction_text = wind_data.get("direction", str(direction))
+            
+            speed = wind_data.get("speed_kts", 0)
+            # Tenta outros campos de velocidade se speed_kts não existir
+            if not speed:
+                speed = wind_data.get("speed", {}).get("value", 0)
+            
+            # Rajadas (gusts) - não todos os METARs têm
+            gust = wind_data.get("gust_kts", 0)
+            if not gust:
+                gust = wind_data.get("gust", {}).get("value", 0)
+            
+            return {
+                "direction": direction if direction else 0,
+                "direction_text": direction_text,
+                "speed": speed,
+                "gust": gust,
+                "speed_unit": "KT"
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def extract_visibility(data):
+        """Extrai dados de visibilidade"""
+        try:
+            vis_data = data.get("visibility", {})
+            
+            # Tenta diferentes formatos
+            distance_meters = vis_data.get("meters", 0)
+            distance_miles = vis_data.get("miles", 0)
+            text = vis_data.get("text", "")
+            
+            # Usa metros como padrão se disponível
+            if distance_meters:
+                distance = distance_meters
+                unit = "m"
+            elif distance_miles:
+                distance = distance_miles
+                unit = "SM"
+            else:
+                distance = 0
+                unit = "m"
+            
+            return {
+                "distance": distance,
+                "unit": unit,
+                "text": text if text else f"{distance} {unit}"
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def extract_clouds(data):
+        """Extrai dados de teto e nuvens"""
+        try:
+            clouds = data.get("clouds", [])
+            ceiling = data.get("ceiling", {})
+            
+            result = []
+            
+            # Processa nuvens listadas
+            if clouds:
+                for cloud in clouds:
+                    cloud_type = cloud.get("code", "")
+                    altitude = cloud.get("feet", 0)
+                    
+                    result.append({
+                        "type": cloud_type,
+                        "type_name": METARDecoder.CLOUD_TYPES.get(cloud_type, cloud_type),
+                        "altitude": altitude,
+                        "altitude_text": f"{altitude} pés" if altitude else "N/D"
+                    })
+            
+            # Se não houver nuvens, mas tiver ceiling
+            if not result and ceiling:
+                cloud_type = ceiling.get("code", "")
+                altitude = ceiling.get("feet", 0)
+                result.append({
+                    "type": cloud_type,
+                    "type_name": METARDecoder.CLOUD_TYPES.get(cloud_type, cloud_type),
+                    "altitude": altitude,
+                    "altitude_text": f"{altitude} pés" if altitude else "N/D"
+                })
+            
+            # Se não houver nada, céu claro
+            if not result:
+                result.append({
+                    "type": "SKC",
+                    "type_name": "Céu claro",
+                    "altitude": 0,
+                    "altitude_text": "Céu claro"
+                })
+            
+            return result
+        except (KeyError, AttributeError, TypeError):
+            return []
+    
+    @staticmethod
+    def extract_temperature(data):
+        """Extrai temperatura e ponto de orvalho"""
+        try:
+            temp = data.get("temperature", {}).get("celsius", 0)
+            dew_point = data.get("dewpoint", {}).get("celsius", 0)
+            
+            return {
+                "temperature": temp,
+                "dew_point": dew_point,
+                "unit": "C"
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def extract_altimeter(data):
+        """Extrai pressão/atmosfera (altímetro QNH)"""
+        try:
+            barometer = data.get("barometer", {})
+            
+            pressure_hpa = barometer.get("hpa", 0)
+            if not pressure_hpa:
+                pressure_hpa = barometer.get("mb", 0)
+            
+            pressure_inhg = barometer.get("hg", 0)
+            
+            # Calcula inHg se não estiver diretamente disponível
+            if not pressure_inhg and pressure_hpa:
+                pressure_inhg = round(pressure_hpa * 0.02953, 2)
+            
+            # Texto formatado
+            if pressure_hpa:
+                text = f"Q{int(pressure_hpa)}"
+            else:
+                text = "N/D"
+            
+            return {
+                "pressure_hpa": pressure_hpa,
+                "pressure_inhg": pressure_inhg,
+                "text": text
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def extract_weather_conditions(data):
+        """Extrai condições meteorológicas"""
+        try:
+            # A API CheckWX pode não ter um campo weather para todas as condições
+            # Vamos tentar extrair do raw_text se necessário
+            conditions = []
+            
+            weather = data.get("weather", [])
+            if weather:
+                for condition in weather:
+                    cond_code = condition.get("code", "")
+                    cond_text = condition.get("text", cond_code)
+                    conditions.append({
+                        "code": cond_code,
+                        "description": cond_text
+                    })
+            
+            # Se não houver condições, significa tempo limpo
+            if not conditions:
+                conditions.append({
+                    "code": "NONE",
+                    "description": "Sem condições adversas"
+                })
+            
+            return conditions
+        except (KeyError, AttributeError, TypeError):
+            return []
+    
+    @staticmethod
+    def extract_flight_category(data):
+        """Extrai categoria de voo"""
+        try:
+            category = data.get("flight_category", "")
+            return category.upper() if category else None
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def extract_airport_info(data):
+        """Extrai informações do aeroporto"""
+        try:
+            station = data.get("station", {})
+            observed = data.get("observed", "")
+            
+            name = station.get("name", "Desconhecido")
+            icao = station.get("icao", "")
+            iata = station.get("iata", "")
+            location = station.get("location", "")
+            
+            # Parse da data de observação
+            local_time = ""
+            utc_time = ""
+            if observed:
+                try:
+                    # Formato: 2026-08-24T17:00:00Z
+                    dt = datetime.fromisoformat(observed.replace('Z', '+00:00'))
+                    utc_time = dt.strftime("%Y-%m-%d %H:%M UTC")
+                    
+                    # Tenta converter para hora local - usando um offset genérico
+                    # Em produção, usaria o fuso horário do local
+                    local_time = dt.strftime("%Y-%m-%d %H:%M UTC")
+                except:
+                    local_time = observed
+                    utc_time = observed
+            
+            return {
+                "icao": icao,
+                "iata": iata,
+                "name": name,
+                "location": location,
+                "local_time": local_time,
+                "utc_time": utc_time
+            }
+        except (KeyError, AttributeError, TypeError):
+            return None
+    
+    @staticmethod
+    def get_raw_metar(data):
+        """Extrai o METAR bruto"""
+        try:
+            return data.get("raw_text", "") or data.get("raw", "")
+        except (KeyError, AttributeError, TypeError):
+            return ""
+
+
+class WeatherDashboard(ctk.CTkFrame):
+    """Painel principal do dashboard meteorológico"""
+    
+    def __init__(self, parent, api_client, history):
+        super().__init__(parent, fg_color=COLORS["bg_dark"])
+        self.api_client = api_client
+        self.history = history
+        self.current_data = None
+        self._build_ui()
+    
+    def _build_ui(self):
+        """Constrói a interface do dashboard"""
+        # Scroll frame principal
+        self.scroll_frame = ctk.CTkScrollableFrame(self)
+        self.scroll_frame.pack(fill="both", expand=True, padx=20, pady=20)
+        
+        # Header
+        self._build_header(self.scroll_frame)
+        
+        # Espaçamento
+        ctk.CTkLabel(self.scroll_frame, text="", font=("Segoe UI", 5)).pack()
+        
+        # Card principal de status de voo
+        self._build_flight_status_card(self.scroll_frame)
+        
+        # Espaçamento
+        ctk.CTkLabel(self.scroll_frame, text="", font=("Segoe UI", 10)).pack()
+        
+        # Grid de cartões
+        self._build_metrics_grid(self.scroll_frame)
+        
+        # Rodapé com METAR bruto
+        self._build_footer(self.scroll_frame)
+    
+    def _build_header(self, parent):
+        """Constrói o header da aplicação"""
+        header_frame = ctk.CTkFrame(parent, fg_color=COLORS["bg_element"], corner_radius=12)
+        header_frame.pack(fill="x", pady=(0, 10))
+        
+        # Linha 1: Título e ícone
+        top_row = ctk.CTkFrame(header_frame, fg_color="transparent")
+        top_row.pack(fill="x", padx=20, pady=(15, 5))
+        
+        # Ícone estilizado
+        icon_label = ctk.CTkLabel(
+            top_row,
+            text="🌤️",
+            font=("Segoe UI", 24)
+        )
+        icon_label.pack(side="left", padx=(0, 10))
+        
+        # Título
+        title_label = ctk.CTkLabel(
+            top_row,
+            text="Guayanaz Weather PRO",
+            font=("Segoe UI", 20, "bold"),
+            text_color=COLORS["accent_primary"]
+        )
+        title_label.pack(side="left")
+        
+        # Subtítulo
+        subtitle = ctk.CTkLabel(
+            top_row,
+            text="Meteorologia para Aviação",
+            font=("Segoe UI", 11),
+            text_color=COLORS["text_secondary"]
+        )
+        subtitle.pack(side="left", padx=(10, 0))
+        
+        # Spacer
+        ctk.CTkLabel(top_row, text="", fg_color="transparent").pack(side="right", expand=True)
+        
+        # Linha 2: Campo de busca e botões
+        search_row = ctk.CTkFrame(header_frame, fg_color="transparent")
+        search_row.pack(fill="x", padx=20, pady=(0, 15))
+        
+        # Campo de busca ICAO
+        self.icao_entry = ctk.CTkEntry(
+            search_row,
+            placeholder_text="Digite o código ICAO (ex: SBGR, KJFK)",
+            font=("Segoe UI", 12),
+            height=40,
+            width=300
+        )
+        self.icao_entry.pack(side="left", padx=(0, 10))
+        self.icao_entry.bind("<Return>", self._on_search)
+        
+        # Botão de busca
+        self.search_btn = ctk.CTkButton(
+            search_row,
+            text="🔍 Buscar",
+            font=("Segoe UI", 11, "bold"),
+            height=40,
+            width=120,
+            fg_color=COLORS["accent_primary"],
+            hover_color=COLORS["accent_secondary"],
+            command=self._on_search
+        )
+        self.search_btn.pack(side="left", padx=(0, 10))
+        
+        # Botão de refresh
+        self.refresh_btn = ctk.CTkButton(
+            search_row,
+            text="↻ Atualizar",
+            font=("Segoe UI", 11, "bold"),
+            height=40,
+            width=100,
+            fg_color=COLORS["bg_element"],
+            hover_color=COLORS["accent_primary"],
+            border_width=1,
+            border_color=COLORS["border"],
+            command=self._on_refresh
+        )
+        self.refresh_btn.pack(side="left")
+        
+        # Histórico de buscas
+        history_row = ctk.CTkFrame(header_frame, fg_color="transparent")
+        history_row.pack(fill="x", padx=20, pady=(0, 15))
+        
+        history_label = ctk.CTkLabel(
+            history_row,
+            text="Pesquisas recentes:",
+            font=("Segoe UI", 10),
+            text_color=COLORS["text_secondary"]
+        )
+        history_label.pack(side="left", padx=(0, 10))
+        
+        # Chips de histórico
+        self.history_frame = ctk.CTkFrame(history_row, fg_color="transparent")
+        self.history_frame.pack(side="left", fill="x", expand=True)
+        
+        self._update_history_chips()
+    
+    def _build_flight_status_card(self, parent):
+        """Constrói o card principal de status de voo"""
+        self.status_card = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["bg_card"],
+            corner_radius=12,
+            border_width=1,
+            border_color=COLORS["border"]
+        )
+        self.status_card.pack(fill="x", pady=(0, 10))
+        
+        # Estado de loading
+        self.loading_label = ctk.CTkLabel(
+            self.status_card,
+            text="Digite um código ICAO para começar",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_secondary"]
+        )
+        self.loading_label.pack(pady=40)
+        
+        # Conteúdo (oculto inicialmente)
+        self.status_content = ctk.CTkFrame(self.status_card, fg_color="transparent")
+        
+        # Layout do card
+        top_row = ctk.CTkFrame(self.status_content, fg_color="transparent")
+        top_row.pack(fill="x", padx=20, pady=15)
+        
+        # Badge de categoria
+        self.category_badge_container = ctk.CTkFrame(top_row, fg_color="transparent", width=150, height=50)
+        self.category_badge_container.pack_propagate(False)
+        self.category_badge_container.pack(side="left", padx=(0, 20))
+        
+        self.category_badge = None
+        
+        # Nome do aeroporto
+        self.airport_name_label = ctk.CTkLabel(
+            top_row,
+            text="",
+            font=("Segoe UI", 16, "bold"),
+            text_color=COLORS["text_primary"]
+        )
+        self.airport_name_label.pack(side="left", padx=(0, 20))
+        
+        # Horário da observação
+        self.observation_time_label = ctk.CTkLabel(
+            top_row,
+            text="",
+            font=("Segoe UI", 11),
+            text_color=COLORS["text_secondary"]
+        )
+        self.observation_time_label.pack(side="left", padx=(0, 20))
+        
+        # Descrição da categoria
+        self.category_desc_label = ctk.CTkLabel(
+            top_row,
+            text="",
+            font=("Segoe UI", 11, "italic"),
+            text_color=COLORS["text_secondary"]
+        )
+        self.category_desc_label.pack(side="right")
+        
+        # Linha de detalhes
+        details_row = ctk.CTkFrame(self.status_content, fg_color="transparent")
+        details_row.pack(fill="x", padx=20, pady=(0, 15))
+        
+        # Temperatura
+        self.temp_label = ctk.CTkLabel(
+            details_row,
+            text="",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_primary"]
+        )
+        self.temp_label.pack(side="left", padx=(0, 20))
+        
+        # Visibilidade
+        self.visibility_label = ctk.CTkLabel(
+            details_row,
+            text="",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_primary"]
+        )
+        self.visibility_label.pack(side="left", padx=(0, 20))
+        
+        # Céu
+        self.sky_label = ctk.CTkLabel(
+            details_row,
+            text="",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_primary"]
+        )
+        self.sky_label.pack(side="left")
+    
+    def _build_metrics_grid(self, parent):
+        """Constrói a grid de cartões de métricas"""
+        self.metrics_frame = ctk.CTkFrame(parent, fg_color="transparent")
+        self.metrics_frame.pack(fill="both", pady=(0, 10))
+        
+        # Grid 3x2
+        self.metrics_grid = ctk.CTkFrame(self.metrics_frame, fg_color="transparent")
+        self.metrics_grid.pack(fill="both", expand=True)
+        
+        # Cartões individuais
+        card_style = {
+            "fg_color": COLORS["bg_card"],
+            "corner_radius": 12,
+            "border_width": 1,
+            "border_color": COLORS["border"]
+        }
+        
+        # Card 1: Vento
+        self.wind_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.wind_card.grid(row=0, column=0, padx=10, pady=10, sticky="nsew")
+        self.wind_card.grid_propagate(False)
+        self.wind_card.configure(width=220, height=200)
+        self.wind_content = ctk.CTkFrame(self.wind_card, fg_color="transparent")
+        self.wind_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.wind_content,
+            text="🌬️ Vento",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.wind_info_label = ctk.CTkLabel(
+            self.wind_content,
+            text="N/D",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_secondary"]
+        )
+        self.wind_info_label.pack(anchor="w")
+        
+        # Card 2: Visibilidade
+        self.visibility_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.visibility_card.grid(row=0, column=1, padx=10, pady=10, sticky="nsew")
+        self.visibility_card.grid_propagate(False)
+        self.visibility_card.configure(width=220, height=200)
+        self.visibility_content = ctk.CTkFrame(self.visibility_card, fg_color="transparent")
+        self.visibility_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.visibility_content,
+            text="👁️ Visibilidade",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.visibility_info_label = ctk.CTkLabel(
+            self.visibility_content,
+            text="N/D",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_secondary"]
+        )
+        self.visibility_info_label.pack(anchor="w")
+        
+        # Card 3: Teto e Nuvens
+        self.clouds_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.clouds_card.grid(row=0, column=2, padx=10, pady=10, sticky="nsew")
+        self.clouds_card.grid_propagate(False)
+        self.clouds_card.configure(width=220, height=200)
+        self.clouds_content = ctk.CTkFrame(self.clouds_card, fg_color="transparent")
+        self.clouds_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.clouds_content,
+            text="☁️ Teto e Nuvens",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.clouds_info_label = ctk.CTkLabel(
+            self.clouds_content,
+            text="N/D",
+            font=("Segoe UI", 12),
+            text_color=COLORS["text_secondary"],
+            justify="left"
+        )
+        self.clouds_info_label.pack(anchor="w")
+        
+        # Card 4: Temperatura
+        self.temp_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.temp_card.grid(row=1, column=0, padx=10, pady=10, sticky="nsew")
+        self.temp_card.grid_propagate(False)
+        self.temp_card.configure(width=220, height=200)
+        self.temp_content = ctk.CTkFrame(self.temp_card, fg_color="transparent")
+        self.temp_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.temp_content,
+            text="🌡️ Temperatura",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.temp_info_label = ctk.CTkLabel(
+            self.temp_content,
+            text="N/D",
+            font=("Segoe UI", 16, "bold"),
+            text_color=COLORS["text_primary"]
+        )
+        self.temp_info_label.pack(anchor="w")
+        
+        # Card 5: Altimetro
+        self.altimeter_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.altimeter_card.grid(row=1, column=1, padx=10, pady=10, sticky="nsew")
+        self.altimeter_card.grid_propagate(False)
+        self.altimeter_card.configure(width=220, height=200)
+        self.altimeter_content = ctk.CTkFrame(self.altimeter_card, fg_color="transparent")
+        self.altimeter_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.altimeter_content,
+            text="📏 Altimetro (QNH)",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.altimeter_info_label = ctk.CTkLabel(
+            self.altimeter_content,
+            text="N/D",
+            font=("Segoe UI", 14),
+            text_color=COLORS["text_primary"]
+        )
+        self.altimeter_info_label.pack(anchor="w")
+        
+        # Card 6: Condições Meteorológicas
+        self.weather_card = ctk.CTkFrame(self.metrics_grid, **card_style)
+        self.weather_card.grid(row=1, column=2, padx=10, pady=10, sticky="nsew")
+        self.weather_card.grid_propagate(False)
+        self.weather_card.configure(width=220, height=200)
+        self.weather_content = ctk.CTkFrame(self.weather_card, fg_color="transparent")
+        self.weather_content.pack(fill="both", expand=True, padx=15, pady=15)
+        ctk.CTkLabel(
+            self.weather_content,
+            text="⛈️ Condições",
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(anchor="w", pady=(0, 10))
+        self.weather_info_label = ctk.CTkLabel(
+            self.weather_content,
+            text="N/D",
+            font=("Segoe UI", 12),
+            text_color=COLORS["text_secondary"]
+        )
+        self.weather_info_label.pack(anchor="w")
+        
+        # Configura grid expansion
+        for i in range(3):
+            self.metrics_grid.grid_columnconfigure(i, weight=1)
+        for i in range(2):
+            self.metrics_grid.grid_rowconfigure(i, weight=1)
+    
+    def _build_footer(self, parent):
+        """Constrói o rodapé com METAR bruto"""
+        self.footer_frame = ctk.CTkFrame(
+            parent,
+            fg_color=COLORS["bg_card"],
+            corner_radius=12,
+            border_width=1,
+            border_color=COLORS["border"]
+        )
+        self.footer_frame.pack(fill="x", pady=(0, 10))
+        
+        footer_content = ctk.CTkFrame(self.footer_frame, fg_color="transparent")
+        footer_content.pack(fill="x", padx=20, pady=15)
+        
+        # Label METAR bruto
+        ctk.CTkLabel(
+            footer_content,
+            text="METAR Bruto:",
+            font=("Segoe UI", 11, "bold"),
+            text_color=COLORS["text_secondary"]
+        ).pack(anchor="w", pady=(0, 5))
+        
+        self.raw_metar_label = ctk.CTkLabel(
+            footer_content,
+            text="Nenhum dado disponível",
+            font=("Courier New", 12),
+            text_color=COLORS["text_secondary"],
+            justify="left"
+        )
+        self.raw_metar_label.pack(anchor="w", pady=(0, 10))
+        
+        # Botão de cópia
+        self.copy_btn = ctk.CTkButton(
+            footer_content,
+            text="📋 Copiar",
+            font=("Segoe UI", 10),
+            height=30,
+            width=100,
+            fg_color=COLORS["bg_element"],
+            hover_color=COLORS["accent_primary"],
+            border_width=1,
+            border_color=COLORS["border"],
+            command=self._copy_raw_metar
+        )
+        self.copy_btn.pack(anchor="e")
+    
+    def _update_history_chips(self):
+        """Atualiza os chips de histórico de buscas"""
+        # Limpa chips existentes
+        for widget in self.history_frame.winfo_children():
+            widget.destroy()
+        
+        # Cria novos chips
+        for icao in self.history.get_history()[:5]:
+            chip = ctk.CTkButton(
+                self.history_frame,
+                text=icao,
+                font=("Segoe UI", 10),
+                height=25,
+                width=60,
+                fg_color=COLORS["bg_element"],
+                hover_color=COLORS["accent_primary"],
+                border_width=1,
+                border_color=COLORS["border"],
+                command=lambda code=icao: self._search_icao(code)
+            )
+            chip.pack(side="left", padx=(0, 5))
+    
+    def _show_loading(self):
+        """Mostra estado de carregamento"""
+        self.loading_label.pack(pady=40)
+        self.status_content.pack_forget()
+        
+        # Desabilita botões
+        self.search_btn.configure(state="disabled")
+        self.refresh_btn.configure(state="disabled")
+    
+    def _hide_loading(self):
+        """Esconde estado de carregamento"""
+        self.loading_label.pack_forget()
+        self.status_content.pack(fill="x")
+        
+        # Habilita botões
+        self.search_btn.configure(state="normal")
+        self.refresh_btn.configure(state="normal")
+    
+    def _on_search(self, event=None):
+        """Manipulador de busca"""
+        icao = self.icao_entry.get().strip().upper()
+        if icao:
+            self._search_icao(icao)
+    
+    def _search_icao(self, icao):
+        """Busca METAR para um código ICAO"""
+        self._show_loading()
+        self.loading_label.configure(text=f"Buscando dados para {icao}...")
+        self.history.add(icao)
+        self._update_history_chips()
+        
+        # Thread para requisição API
+        def fetch_data():
+            data, error = self.api_client.get_metar(icao)
+            
+            def on_complete():
+                if error:
+                    self.loading_label.configure(text=error)
+                    retry_label = ctk.CTkLabel(
+                        self.status_card,
+                        text="Verifique o código ICAO e tente novamente.",
+                        font=("Segoe UI", 12),
+                        text_color=COLORS["text_secondary"]
+                    )
+                    retry_label.pack(pady=10)
+                    self._hide_loading()
+                    # Remove o label de retry depois de 5 segundos
+                    self.after(5000, lambda: retry_label.pack_forget() if retry_label.winfo_exists() else None)
+                else:
+                    self.current_data = data
+                    self._update_ui(data)
+                    self._hide_loading()
+            
+            self.after(0, on_complete)
+        
+        threading.Thread(target=fetch_data, daemon=True).start()
+    
+    def _on_refresh(self):
+        """Atualiza os dados do aeroporto atual"""
+        if self.current_data:
+            icao = self.icao_entry.get().strip()
+            if not icao and self.history.get_history():
+                icao = self.history.get_history()[0]
+            if icao:
+                self._search_icao(icao)
+    
+    def _copy_raw_metar(self):
+        """Copia o METAR bruto para a área de transferência"""
+        raw_text = METARDecoder.get_raw_metar(self.current_data) if self.current_data else ""
+        if raw_text:
+            self.clipboard_clear()
+            self.clipboard_append(raw_text)
+            self.copy_btn.configure(text="✓ Copiado!")
+            self.after(2000, lambda: self.copy_btn.configure(text="📋 Copiar"))
+    
+    def _update_ui(self, data):
+        """Atualiza a interface com os dados METAR"""
+        # Informações do aeroporto
+        airport_info = METARDecoder.extract_airport_info(data)
+        if airport_info:
+            self.airport_name_label.configure(
+                text=f"{airport_info['icao']} - {airport_info['name']}"
+            )
+            
+            # Formatação do horário
+            obs_time = airport_info.get('utc_time', '')
+            if obs_time:
+                self.observation_time_label.configure(text=f"Obs: {obs_time}")
+        
+        # Categoria de voo
+        category = METARDecoder.extract_flight_category(data)
+        if category:
+            # Remove badge anterior
+            if self.category_badge:
+                self.category_badge.destroy()
+            
+            self.category_badge = FlightCategoryBadge(self.category_badge_container, category)
+            self.category_badge.pack(fill="both", expand=True)
+            self.category_desc_label.configure(
+                text=FlightCategoryBadge.CATEGORY_DESCRIPTIONS.get(category, "")
+            )
+        
+        # Vento
+        wind_data = METARDecoder.extract_wind(data)
+        if wind_data:
+            wind_text = f"{wind_data['speed']} nós ({wind_data['direction_text']})"
+            self.wind_info_label.configure(text=wind_text)
+            
+            # Atualiza bússola do vento - remove a antiga
+            for widget in self.wind_content.winfo_children():
+                if not isinstance(widget, ctk.CTkLabel) or "🌬️" not in widget.cget("text"):
+                    widget.destroy()
+            
+            compass = WindCompass(
+                self.wind_content, 
+                direction=wind_data['direction'],
+                speed=wind_data['speed'],
+                gust=wind_data['gust']
+            )
+            compass.pack(anchor="w", pady=(10, 0))
+        else:
+            self.wind_info_label.configure(text="N/D")
+        
+        # Visibilidade
+        vis_data = METARDecoder.extract_visibility(data)
+        if vis_data:
+            vis_text = f"{vis_data['distance']} {vis_data['unit']}"
+            self.visibility_info_label.configure(text=vis_text)
+            self.visibility_label.configure(text=f"Vis: {vis_data['text']}")
+        else:
+            self.visibility_info_label.configure(text="N/D")
+        
+        # Nuvens
+        clouds_data = METARDecoder.extract_clouds(data)
+        if clouds_data:
+            clouds_text = "\n".join([f"{c['type']} {c['altitude_text']}" for c in clouds_data[:3]])
+            self.clouds_info_label.configure(text=clouds_text)
+            self.sky_label.configure(
+                text=f"☁️ {clouds_data[0]['type']} {clouds_data[0]['altitude']}ft"
+            )
+        else:
+            self.clouds_info_label.configure(text="N/D")
+        
+        # Temperatura
+        temp_data = METARDecoder.extract_temperature(data)
+        if temp_data:
+            self.temp_info_label.configure(
+                text=f"{temp_data['temperature']}°C"
+            )
+            self.temp_label.configure(
+                text=f"🌡️ {temp_data['temperature']}°C"
+            )
+        else:
+            self.temp_info_label.configure(text="N/D")
+        
+        # Altimetro
+        alt_data = METARDecoder.extract_altimeter(data)
+        if alt_data:
+            alt_text = f"{alt_data['pressure_hpa']} hPa\n({alt_data['pressure_inhg']} inHg)"
+            self.altimeter_info_label.configure(text=alt_text)
+        else:
+            self.altimeter_info_label.configure(text="N/D")
+        
+        # Condições meteorológicas
+        weather_data = METARDecoder.extract_weather_conditions(data)
+        if weather_data:
+            weather_text = "\n".join([w['description'] for w in weather_data[:4]])
+            self.weather_info_label.configure(text=weather_text)
+        else:
+            self.weather_info_label.configure(text="Sem condições adversas")
+        
+        # METAR bruto
+        raw_text = METARDecoder.get_raw_metar(data)
+        if raw_text:
+            self.raw_metar_label.configure(text=raw_text)
+
+
+class App(ctk.CTk):
+    """Aplicação principal do Guayanaz Weather PRO"""
+    
+    def __init__(self):
+        super().__init__()
+        
+        # Configurações da janela
+        self.title("Guayanaz Weather PRO")
+        self.geometry("900x800")
+        self.minsize(900, 700)
+        self.configure(fg_color=COLORS["bg_dark"])
+        
+        # Ícone da janela
+        try:
+            icon_path = os.path.join(os.path.dirname(__file__), "icon.ico")
+            if os.path.exists(icon_path):
+                self.iconbitmap(icon_path)
+        except:
+            pass
+        
+        # Inicializa componentes
+        self.api_client = METARClient(API_KEY)
+        self.history = SearchHistory()
+        
+        # Inicializa dashboard
+        self.dashboard = WeatherDashboard(self, self.api_client, self.history)
+        self.dashboard.pack(fill="both", expand=True)
+        
+        # Centraliza a janela
+        self.center_window()
+    
+    def center_window(self):
+        """Centraliza a janela na tela"""
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f"+{x}+{y}")
+
+
+if __name__ == "__main__":
+    app = App()
+    app.mainloop()
