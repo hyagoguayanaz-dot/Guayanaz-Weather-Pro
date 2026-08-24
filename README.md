@@ -1,6 +1,6 @@
 # Guayanaz Weather PRO
 
-Aplicativo Desktop de Meteorologia para Aviação - **Versão 1.2**
+Aplicativo Desktop de Meteorologia para Aviação - **Versão 1.1.1**
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11+-blue)](https://www.python.org/)
@@ -12,7 +12,8 @@ Um aplicativo moderno e elegante para monitoramento de condições meteorológic
 
 - **Consulta METAR decodificada** de qualquer aeroporto do mundo via código ICAO (API CheckWX)
 - **Consulta TAF (previsão terminal)** de qualquer aeroporto via AVWX REST API — totalmente funcional
-- **Dark Mode moderno** e minimalista com acentos neon
+- **🌗 Modo Claro/Escuro:** alterna com um clique (botão sol/lua no header), persiste durante a sessão
+- **Ícones modernos Font Awesome 6** em todos os cards, botões e seções (renderizados via Pillow)
 - **Categoria de voo dinâmica** (VFR/MVFR/IFR/LIFR) com cores distintivas
 - **Bússola de vento** visual interativa
 - **Dashboard interativo** com 6 cartões de métricas
@@ -24,22 +25,26 @@ Um aplicativo moderno e elegante para monitoramento de condições meteorológic
 
 ## 🐛 Changelog
 
+### v1.1.1 (2026-08-24)
+- **Modo Claro/Escuro:** novo `ThemeManager` com toggles de cor para dark e light. Botão sol/lua no header alterna instantaneamente.
+- **Ícones modernos (Font Awesome 6 Solid):** fonte TTF embutida em `assets/` e renderizada via Pillow para `CTkImage`. Substitui os emojis por ícones vetoriais nítidos em: header, botões (buscar/atualizar/copiar), cards de métricas (vento, visibilidade, nuvens, temperatura, altímetro, condições), seções NOTAM/TAF e rodapé.
+- **Interatividade:** ícones atualizam cor conforme o tema; botão de tema troca sol↔lua.
+
 ### v1.2 (2026-08-24)
-- **NOVA: Seção TAF (Terminal Aerodrome Forecast):** adicionada via AVWX REST API (`https://avwx.rest/api/taf/{icao}`), busca automática junto com METAR e botão de atualização independente. Funciona com a chave fornecida (plano free tem acesso a TAF).
-- **NOTAM marcado como W.I.P:** a integração AVWX existe, porém a AVWX exige plano *enterprise* para NOTAMs. Com a chave atual (free) o app exibe mensagem clara de upgrade. Título da seção agora mostra "(W.I.P)".
-- **`TAFClient`** novo cliente dedicado; dashboard aceita `taf_client`.
+- **NOVA: Seção TAF (Terminal Aerodrome Forecast):** adicionada via AVWX REST API (`https://avwx.rest/api/taf/{icao}`), busca automática junto com METAR e botão de atualização independente. Funciona com a chave free (testado: SBGR, KJFK).
+- **NOTAM marcado como W.I.P:** a integração AVWX existe, porém a AVWX exige plano *enterprise* para NOTAMs. Com a chave atual (free) o app exibe mensagem clara de upgrade.
 
 ### v1.1 (2026-08-24)
 - **NOTAMs via AVWX REST API:** integração com a chave fornecida (`B_AC7r...`) usando o endpoint correto `https://avwx.rest/api/notam/{icao}` com autenticação `Authorization: TOKEN {key}`.
-- **Detecção de plano:** quando a chave é de plano *free*, a AVWX retorna `403` informando que NOTAMs exigem plano *enterprise*. O app agora identifica esse caso e exibe mensagem clara de upgrade, em vez de falhar silenciosamente.
-- **Fallbacks mantidos:** FAA e AviationWeather.gov como fontes secundárias caso a AVWX esteja indisponível.
+- **Detecção de plano:** quando a chave é de plano *free*, a AVWX retorna `403` informando que NOTAMs exigem plano *enterprise*. O app identifica esse caso e exibe mensagem clara de upgrade.
+- **Fallbacks mantidos:** FAA e AviationWeather.gov como fontes secundárias.
 - **Chave NOTAM separada** (`NOTAM_API_KEY`) da chave de METAR (CheckWX).
 
 ### v1.0 (2026-08-24)
 - **Correção crítica de bug (#1):** após consultar um METAR, o próximo não carregava.
-  - Causa raiz: a rotina de atualização da UI destruía widgets filhos do card de vento de forma agressiva, invalidando o `wind_info_label` e lançando `TclError` na segunda busca, o que travava a exibição.
-  - Solução: container dedicado `wind_compass_container` para a bússola; limpeza agora da bússola apenas; `_update_ui` e `on_complete` protegidos com `try/except` para que falhas pontuais não bloqueiem buscas futuras.
-- **NOTAMs:** integração com múltiplas fontes (CheckWX, FAA, AviationWeather) e fallback gracioso quando indisponíveis.
+  - Causa raiz: a rotina de atualização da UI destruía widgets filhos do card de vento, invalidando o `wind_info_label` e lançando `TclError` na segunda busca.
+  - Solução: container dedicado `wind_compass_container`; `_update_ui` e `on_complete` protegidos com `try/except`.
+- **NOTAMs:** integração com múltiplas fontes e fallback gracioso.
 - **Executável Windows** (`dist/Guayanaz Weather PRO.exe`) incluído.
 
 ## 🎯 Screenshots

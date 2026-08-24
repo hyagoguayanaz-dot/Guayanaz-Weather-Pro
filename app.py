@@ -5,7 +5,7 @@ Desenvolvido com CustomTkinter - Dark Mode Moderno e Minimalista
 Integração com API CheckWX para dados METAR decodificados
 """
 
-__version__ = "1.2"
+__version__ = "1.1.1"
 
 import customtkinter as ctk
 from tkinter import ttk
@@ -18,6 +18,7 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import messagebox
 import math
+from PIL import Image, ImageDraw, ImageFont
 
 # Configurações globais da API
 API_KEY = "c59d4cb8993449129e08a5e7d77da065"  # CheckWX (METAR)
@@ -49,6 +50,93 @@ COLORS = {
 # Configuração do CustomTkinter
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("dark-blue")
+import tkinter.font as tkfont
+
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+FA_FONT_PATH = os.path.join(ASSETS_DIR, "fa-solid-900.otf")
+
+# Mapa de glyphs Font Awesome 6 Solid (codigo unicode)
+FA_GLYPHS = {
+    "wind": "\uf72e", "eye": "\uf06e", "cloud": "\uf0c2", "temperature": "\uf2c7",
+    "gauge": "\uf624", "bolt": "\uf0e7", "plane": "\uf072", "plane-departure": "\uf875",
+    "search": "\uf002", "rotate": "\uf021", "sun": "\uf185", "moon": "\uf186",
+    "circle-info": "\uf05a", "location": "\uf3c5", "cloud-sun": "\uf6c4",
+    "cloud-showers": "\uf73d", "water": "\uf773", "copy": "\uf0c5", "clock": "\uf017",
+}
+
+class ThemeManager:
+    """Gerencia temas claro/escuro e fornece cores atuais."""
+
+    DARK = {
+        "bg_dark": "#121212", "bg_card": "#1E1E2E", "bg_element": "#2A2A3C",
+        "text_primary": "#FFFFFF", "text_secondary": "#B0B0C0",
+        "accent_primary": "#6366F1", "accent_secondary": "#8B5CF6",
+        "accent_tertiary": "#06B6D4", "border": "#374151",
+    }
+    LIGHT = {
+        "bg_dark": "#F1F5F9", "bg_card": "#FFFFFF", "bg_element": "#E2E8F0",
+        "text_primary": "#1F2937", "text_secondary": "#64748B",
+        "accent_primary": "#4F46E5", "accent_secondary": "#7C3AED",
+        "accent_tertiary": "#0891B2", "border": "#CBD5E1",
+    }
+
+    def __init__(self):
+        self.mode = "dark"
+
+    def is_dark(self):
+        return self.mode == "dark"
+
+    def colors(self):
+        return self.DARK if self.mode == "dark" else self.LIGHT
+
+    def get(self, key):
+        return self.colors().get(key, "#000000")
+
+    def toggle(self):
+        self.mode = "light" if self.mode == "dark" else "dark"
+        ctk.set_appearance_mode(self.mode)
+        return self.mode
+
+    # Cores de categoria mantidas em ambos os temas
+    VFR = "#2ECC71"
+    MVFR = "#3498DB"
+    IFR = "#E74C3C"
+    LIFR = "#9B59B6"
+
+
+class IconFactory:
+    """Gera imagens de icones Font Awesome 6 Solid via Pillow (CTkImage)."""
+
+    _img_cache = {}
+
+    @classmethod
+    def glyph(cls, name):
+        return FA_GLYPHS.get(name, "")
+
+    @classmethod
+    def image(cls, name, size=18, color="#6366F1"):
+        """Retorna um CTkImage do glyph `name` com tamanho e cor."""
+        key = (name, size, color)
+        if key in cls._img_cache:
+            return cls._img_cache[key]
+        try:
+            font = ImageFont.truetype(FA_FONT_PATH, int(size * 1.4))
+            # Canvas maior para acomodar o glyph
+            pad = int(size * 0.3)
+            img = Image.new("RGBA", (size + pad * 2, size + pad * 2), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            # Converte cor hex em RGB
+            col = color.lstrip("#")
+            r, g, b = int(col[0:2], 16), int(col[2:4], 16), int(col[4:6], 16)
+            draw.text((pad, pad), cls.glyph(name), font=font, fill=(r, g, b, 255))
+            ctk_img = ctk.CTkImage(light_image=img, dark_image=img, size=(size, size))
+            cls._img_cache[key] = ctk_img
+            return ctk_img
+        except Exception as e:
+            print(f"[WARN] Falha ao gerar icone {name}: {e}")
+            return None
+
+
 
 
 class METARClient:
@@ -731,12 +819,13 @@ class METARDecoder:
 class WeatherDashboard(ctk.CTkFrame):
     """Painel principal do dashboard meteorológico"""
     
-    def __init__(self, parent, api_client, notam_client, taf_client, history):
+    def __init__(self, parent, api_client, notam_client, taf_client, history, theme):
         super().__init__(parent, fg_color=COLORS["bg_dark"])
         self.api_client = api_client
         self.notam_client = notam_client
         self.taf_client = taf_client
         self.history = history
+        self.theme = theme
         self.current_data = None
         self.current_notams = None
         self._build_ui()
@@ -786,13 +875,14 @@ class WeatherDashboard(ctk.CTkFrame):
         top_row = ctk.CTkFrame(header_frame, fg_color="transparent")
         top_row.pack(fill="x", padx=20, pady=(15, 5))
         
-        # Ícone estilizado
-        icon_label = ctk.CTkLabel(
+        # Ícone estilizado (Font Awesome cloud-sun)
+        self.header_icon = ctk.CTkLabel(
             top_row,
-            text="🌤️",
-            font=("Segoe UI", 24)
+            text="",
+            image=IconFactory.image("cloud-sun", size=26, color=COLORS["accent_primary"]),
+            fg_color="transparent"
         )
-        icon_label.pack(side="left", padx=(0, 10))
+        self.header_icon.pack(side="left", padx=(0, 10))
         
         # Título
         title_label = ctk.CTkLabel(
@@ -815,6 +905,21 @@ class WeatherDashboard(ctk.CTkFrame):
         # Spacer
         ctk.CTkLabel(top_row, text="", fg_color="transparent").pack(side="right", expand=True)
         
+        # Botão de toggle de tema (sol/lua)
+        self.theme_btn = ctk.CTkButton(
+            top_row,
+            text="",
+            image=IconFactory.image("moon", size=18, color=COLORS["text_primary"]),
+            width=40,
+            height=40,
+            fg_color=COLORS["bg_card"],
+            hover_color=COLORS["accent_primary"],
+            border_width=1,
+            border_color=COLORS["border"],
+            command=self._toggle_theme
+        )
+        self.theme_btn.pack(side="right", padx=(10, 0))
+        
         # Linha 2: Campo de busca e botões
         search_row = ctk.CTkFrame(header_frame, fg_color="transparent")
         search_row.pack(fill="x", padx=20, pady=(0, 15))
@@ -830,10 +935,11 @@ class WeatherDashboard(ctk.CTkFrame):
         self.icao_entry.pack(side="left", padx=(0, 10))
         self.icao_entry.bind("<Return>", self._on_search)
         
-        # Botão de busca
+        # Botão de busca (com ícone)
         self.search_btn = ctk.CTkButton(
             search_row,
-            text="🔍 Buscar",
+            text=" Buscar",
+            image=IconFactory.image("search", size=16, color="#FFFFFF"),
             font=("Segoe UI", 11, "bold"),
             height=40,
             width=120,
@@ -843,14 +949,15 @@ class WeatherDashboard(ctk.CTkFrame):
         )
         self.search_btn.pack(side="left", padx=(0, 10))
         
-        # Botão de refresh
+        # Botão de refresh (com ícone)
         self.refresh_btn = ctk.CTkButton(
             search_row,
-            text="↻ Atualizar",
+            text=" Atualizar",
+            image=IconFactory.image("rotate", size=16, color=COLORS["text_primary"]),
             font=("Segoe UI", 11, "bold"),
             height=40,
-            width=100,
-            fg_color=COLORS["bg_element"],
+            width=120,
+            fg_color=COLORS["bg_card"],
             hover_color=COLORS["accent_primary"],
             border_width=1,
             border_color=COLORS["border"],
@@ -875,6 +982,25 @@ class WeatherDashboard(ctk.CTkFrame):
         self.history_frame.pack(side="left", fill="x", expand=True)
         
         self._update_history_chips()
+    
+    def _toggle_theme(self):
+        """Alterna entre modo claro e escuro e reaplica as cores."""
+        mode = self.theme.toggle()
+        self._apply_theme()
+    
+    def _apply_theme(self):
+        """Reaplica as cores do tema atual em todos os widgets do dashboard."""
+        c = self.theme.colors()
+        # Atualiza cores base
+        self.configure(fg_color=c["bg_dark"])
+        self.scroll_frame.configure(fg_color=c["bg_dark"])
+        try:
+            self.header_icon.configure(image=IconFactory.image("cloud-sun", size=26, color=c["accent_primary"]))
+            self.theme_btn.configure(image=IconFactory.image("sun" if self.theme.is_dark() else "moon", size=18, color=c["text_primary"]))
+            self.search_btn.configure(image=IconFactory.image("search", size=16, color="#FFFFFF"))
+            self.refresh_btn.configure(image=IconFactory.image("rotate", size=16, color=c["text_primary"]))
+        except Exception:
+            pass
     
     def _build_flight_status_card(self, parent):
         """Constrói o card principal de status de voo"""
@@ -968,6 +1094,23 @@ class WeatherDashboard(ctk.CTkFrame):
         )
         self.sky_label.pack(side="left")
     
+    def _metric_title(self, parent, icon_name, text):
+        """Cria um título de card com ícone Font Awesome."""
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(anchor="w", pady=(0, 10))
+        ctk.CTkLabel(
+            row,
+            text="",
+            image=IconFactory.image(icon_name, size=16, color=COLORS["accent_tertiary"]),
+            fg_color="transparent"
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(
+            row,
+            text=text,
+            font=("Segoe UI", 12, "bold"),
+            text_color=COLORS["accent_tertiary"]
+        ).pack(side="left")
+
     def _build_metrics_grid(self, parent):
         """Constrói a grid de cartões de métricas"""
         self.metrics_frame = ctk.CTkFrame(parent, fg_color="transparent")
@@ -992,12 +1135,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.wind_card.configure(width=220, height=200)
         self.wind_content = ctk.CTkFrame(self.wind_card, fg_color="transparent")
         self.wind_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.wind_content,
-            text="🌬️ Vento",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.wind_content, "wind", "Vento")
         self.wind_info_label = ctk.CTkLabel(
             self.wind_content,
             text="N/D",
@@ -1016,12 +1154,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.visibility_card.configure(width=220, height=200)
         self.visibility_content = ctk.CTkFrame(self.visibility_card, fg_color="transparent")
         self.visibility_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.visibility_content,
-            text="👁️ Visibilidade",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.visibility_content, "eye", "Visibilidade")
         self.visibility_info_label = ctk.CTkLabel(
             self.visibility_content,
             text="N/D",
@@ -1037,12 +1170,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.clouds_card.configure(width=220, height=200)
         self.clouds_content = ctk.CTkFrame(self.clouds_card, fg_color="transparent")
         self.clouds_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.clouds_content,
-            text="☁️ Teto e Nuvens",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.clouds_content, "cloud", "Teto e Nuvens")
         self.clouds_info_label = ctk.CTkLabel(
             self.clouds_content,
             text="N/D",
@@ -1059,12 +1187,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.temp_card.configure(width=220, height=200)
         self.temp_content = ctk.CTkFrame(self.temp_card, fg_color="transparent")
         self.temp_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.temp_content,
-            text="🌡️ Temperatura",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.temp_content, "temperature", "Temperatura")
         self.temp_info_label = ctk.CTkLabel(
             self.temp_content,
             text="N/D",
@@ -1080,12 +1203,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.altimeter_card.configure(width=220, height=200)
         self.altimeter_content = ctk.CTkFrame(self.altimeter_card, fg_color="transparent")
         self.altimeter_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.altimeter_content,
-            text="📏 Altimetro (QNH)",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.altimeter_content, "gauge", "Altimetro (QNH)")
         self.altimeter_info_label = ctk.CTkLabel(
             self.altimeter_content,
             text="N/D",
@@ -1101,12 +1219,7 @@ class WeatherDashboard(ctk.CTkFrame):
         self.weather_card.configure(width=220, height=200)
         self.weather_content = ctk.CTkFrame(self.weather_card, fg_color="transparent")
         self.weather_content.pack(fill="both", expand=True, padx=15, pady=15)
-        ctk.CTkLabel(
-            self.weather_content,
-            text="⛈️ Condições",
-            font=("Segoe UI", 12, "bold"),
-            text_color=COLORS["accent_tertiary"]
-        ).pack(anchor="w", pady=(0, 10))
+        self._metric_title(self.weather_content, "bolt", "Condições")
         self.weather_info_label = ctk.CTkLabel(
             self.weather_content,
             text="N/D",
@@ -1139,9 +1252,16 @@ class WeatherDashboard(ctk.CTkFrame):
         header_row = ctk.CTkFrame(notam_content, fg_color="transparent")
         header_row.pack(fill="x", pady=(0, 10))
         
+        # Ícone + título NOTAM
         ctk.CTkLabel(
             header_row,
-            text="📋 NOTAMs (W.I.P)",
+            text="",
+            image=IconFactory.image("circle-info", size=18, color=COLORS["accent_secondary"]),
+            fg_color="transparent"
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(
+            header_row,
+            text="NOTAMs (W.I.P)",
             font=("Segoe UI", 14, "bold"),
             text_color=COLORS["accent_secondary"]
         ).pack(side="left")
@@ -1213,9 +1333,16 @@ class WeatherDashboard(ctk.CTkFrame):
         header_row = ctk.CTkFrame(taf_content, fg_color="transparent")
         header_row.pack(fill="x", pady=(0, 10))
 
+        # Ícone + título TAF
         ctk.CTkLabel(
             header_row,
-            text="🌤️ TAF (Previsão Terminal)",
+            text="",
+            image=IconFactory.image("cloud-sun", size=18, color=COLORS["accent_tertiary"]),
+            fg_color="transparent"
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(
+            header_row,
+            text="TAF (Previsão Terminal)",
             font=("Segoe UI", 14, "bold"),
             text_color=COLORS["accent_tertiary"]
         ).pack(side="left")
@@ -1322,13 +1449,21 @@ class WeatherDashboard(ctk.CTkFrame):
         footer_content = ctk.CTkFrame(self.footer_frame, fg_color="transparent")
         footer_content.pack(fill="x", padx=20, pady=15)
         
-        # Label METAR bruto
+        # Label METAR bruto com ícone
+        _mf = ctk.CTkFrame(footer_content, fg_color="transparent")
+        _mf.pack(anchor="w", pady=(0, 5))
         ctk.CTkLabel(
-            footer_content,
+            _mf,
+            text="",
+            image=IconFactory.image("copy", size=14, color=COLORS["text_secondary"]),
+            fg_color="transparent"
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(
+            _mf,
             text="METAR Bruto:",
             font=("Segoe UI", 11, "bold"),
             text_color=COLORS["text_secondary"]
-        ).pack(anchor="w", pady=(0, 5))
+        ).pack(side="left")
         
         self.raw_metar_label = ctk.CTkLabel(
             footer_content,
@@ -1342,7 +1477,8 @@ class WeatherDashboard(ctk.CTkFrame):
         # Botão de cópia
         self.copy_btn = ctk.CTkButton(
             footer_content,
-            text="📋 Copiar",
+            text=" Copiar",
+            image=IconFactory.image("copy", size=15, color="#FFFFFF"),
             font=("Segoe UI", 10),
             height=30,
             width=100,
@@ -1698,10 +1834,11 @@ class App(ctk.CTk):
         self.api_client = METARClient(API_KEY)
         self.notam_client = NOTAMClient(NOTAM_API_KEY)
         self.taf_client = TAFClient(NOTAM_API_KEY)
+        self.theme = ThemeManager()
         self.history = SearchHistory()
         
         # Inicializa dashboard
-        self.dashboard = WeatherDashboard(self, self.api_client, self.notam_client, self.taf_client, self.history)
+        self.dashboard = WeatherDashboard(self, self.api_client, self.notam_client, self.taf_client, self.history, self.theme)
         self.dashboard.pack(fill="both", expand=True)
         
         # Centraliza a janela

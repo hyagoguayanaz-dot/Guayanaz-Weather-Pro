@@ -29,6 +29,7 @@ def build_executable():
         "--windowed",
         "--name", "Guayanaz Weather PRO",
         "--add-data", "search_history.json;.",
+        "--add-data", "assets;assets",
         "--optimize", "2",
         "app.py"
     ]
